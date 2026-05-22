@@ -24,6 +24,10 @@ if TYPE_CHECKING:
     from ojuri.mcp_server.primitives.list_evidence_artefacts import (
         DiscoveredEvidence,
     )
+    from ojuri.mcp_server.primitives.scheduled_tasks import (
+        ScheduledTask,
+        SkippedTask,
+    )
 
 
 class RegistryBackend(ABC):
@@ -260,3 +264,51 @@ def get_evidence_backend() -> EvidenceDiscoveryBackend:
             "Call set_evidence_backend() at server startup."
         )
     return _active_evidence_backend
+
+
+# ---- Scheduled-tasks backend ---------------------------------------------
+
+
+class ScheduledTasksBackend(ABC):
+    """Abstract scheduled-task interface. Implementations parse on-disk
+    Windows Scheduled Task XML files and return typed ScheduledTask records.
+    No subprocess (stdlib XML parse)."""
+
+    @abstractmethod
+    async def get_scheduled_tasks(
+        self, directory_path: Path
+    ) -> tuple[list["ScheduledTask"], list["SkippedTask"]]:
+        """Walk a Tasks directory and parse each task XML.
+
+        Args:
+            directory_path: absolute path to the Windows/System32/Tasks
+                directory (or a subtree of it). Task files have no extension
+                and may be nested in subfolders.
+
+        Returns:
+            (tasks, skipped). tasks is a list of ScheduledTask sorted by
+            task_name. skipped is one SkippedTask per file that failed to
+            parse — a single malformed file never aborts the sweep.
+
+        Raises:
+            FileNotFoundError if directory_path does not exist.
+            NotADirectoryError if directory_path is not a directory.
+        """
+        raise NotImplementedError
+
+
+_active_scheduled_tasks_backend: ScheduledTasksBackend | None = None
+
+
+def set_scheduled_tasks_backend(backend: ScheduledTasksBackend) -> None:
+    global _active_scheduled_tasks_backend
+    _active_scheduled_tasks_backend = backend
+
+
+def get_scheduled_tasks_backend() -> ScheduledTasksBackend:
+    if _active_scheduled_tasks_backend is None:
+        raise BackendError(
+            "No scheduled-tasks backend registered. "
+            "Call set_scheduled_tasks_backend() at server startup."
+        )
+    return _active_scheduled_tasks_backend

@@ -15,9 +15,10 @@ Architecture:
     server module's list_tools(), so adding a primitive updates the prompt.
   * Both agents are launched with --allowedTools for a surgical permission
     grant (claude -p defaults to DENYING tool calls — there is no human to
-    approve them). The Investigator may call the 6 Ojuri MCP primitives
+    approve them). The Investigator may call the 7 Ojuri MCP primitives
     (list_evidence_artefacts, get_registry_autostarts, get_user_autostarts,
-    get_userassist, get_prefetch_entries, get_mft_timeline) plus Write. The
+    get_userassist, get_scheduled_tasks, get_prefetch_entries,
+    get_mft_timeline) plus Write. The
     Auditor may only call Read and Write,
     and additionally runs with --strict-mcp-config so no MCP tools are even
     loaded. This prevents prompt-injection escalation into arbitrary tools.
@@ -375,7 +376,7 @@ async def run_investigator(prompt: str, output_dir: Path, iteration: int) -> Pat
         prompt,
         "--output-format",
         "json",
-        # Surgical permission grant: the Investigator may call exactly the 4
+        # Surgical permission grant: the Investigator may call exactly the 7
         # Ojuri MCP primitives plus Write (to record findings_iterN.json).
         # claude -p defaults to DENYING tool calls (no human to approve), so
         # the allowed list is mandatory, not optional hardening.
@@ -384,6 +385,7 @@ async def run_investigator(prompt: str, output_dir: Path, iteration: int) -> Pat
         "mcp__ojuri__get_registry_autostarts",
         "mcp__ojuri__get_user_autostarts",
         "mcp__ojuri__get_userassist",
+        "mcp__ojuri__get_scheduled_tasks",
         "mcp__ojuri__get_prefetch_entries",
         "mcp__ojuri__get_mft_timeline",
         "Write",

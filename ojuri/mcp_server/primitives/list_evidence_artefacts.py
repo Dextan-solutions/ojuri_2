@@ -111,8 +111,19 @@ class DiscoveredEvidence(BaseModel):
     mft_files: list[str] = Field(
         ..., description="Absolute path(s) to $MFT file(s)."
     )
+    tasks_directories: list[str] = Field(
+        default_factory=list,
+        description=(
+            "Absolute path(s) to the Windows/System32/Tasks directory holding "
+            "Scheduled Task XML files, if it exists. Input to get_scheduled_tasks."
+        ),
+    )
     summary: dict[str, int] = Field(
-        ..., description="Counts: users, system_hives, prefetch_directories, mft_files."
+        ...,
+        description=(
+            "Counts: users, system_hives, prefetch_directories, mft_files, "
+            "tasks_directories."
+        ),
     )
 
 

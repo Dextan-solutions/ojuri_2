@@ -20,11 +20,13 @@ from ojuri.mcp_server.backends.base import (
     set_prefetch_backend,
     set_mft_backend,
     set_evidence_backend,
+    set_scheduled_tasks_backend,
 )
 from ojuri.mcp_server.backends.sift.registry import SiftRegistryBackend
 from ojuri.mcp_server.backends.sift.prefetch import SiftPrefetchBackend
 from ojuri.mcp_server.backends.sift.mft import SiftMftBackend
 from ojuri.mcp_server.backends.sift.evidence import SiftEvidenceDiscoveryBackend
+from ojuri.mcp_server.backends.sift.scheduled_tasks import SiftScheduledTasksBackend
 from ojuri.mcp_server.primitives.hello_world import (
     HelloWorldInput,
     hello_world,
@@ -52,6 +54,10 @@ from ojuri.mcp_server.primitives.mft_timeline import (
 from ojuri.mcp_server.primitives.list_evidence_artefacts import (
     GetEvidenceArtefactsInput,
     list_evidence_artefacts,
+)
+from ojuri.mcp_server.primitives.scheduled_tasks import (
+    GetScheduledTasksInput,
+    get_scheduled_tasks,
 )
 
 logger = logging.getLogger("ojuri.mcp_server")
@@ -107,6 +113,21 @@ async def list_tools() -> list[types.Tool]:
                 "or disabled) is itself a finding."
             ),
             inputSchema=GetUserassistInput.model_json_schema(),
+        ),
+        types.Tool(
+            name="get_scheduled_tasks",
+            description=(
+                "Enumerates Windows Scheduled Tasks from the on-disk task XML files "
+                "under Windows\\\\System32\\\\Tasks. Scheduled tasks are a PRIMARY attacker "
+                "persistence vector and are frequently MORE stealthy than Run keys — a task "
+                "can fire on logon/boot/idle/schedule and run an arbitrary command as SYSTEM. "
+                "Returns one record per task: full task name, exec command(s), trigger types "
+                "(Logon/Boot/Schedule/Idle/...), the run-as principal and run level, the "
+                "registration/last-modified date, author, and description. Input is the Tasks "
+                "directory path from list_evidence_artefacts. Malformed task XML is recorded in "
+                "`skipped` rather than aborting. Pure-Python (stdlib XML); no subprocess."
+            ),
+            inputSchema=GetScheduledTasksInput.model_json_schema(),
         ),
         types.Tool(
             name="get_prefetch_entries",
@@ -192,6 +213,16 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
         )
         return [types.TextContent(type="text", text=result.model_dump_json(indent=2))]
 
+    if name == "get_scheduled_tasks":
+        payload = GetScheduledTasksInput(**arguments)
+        result = await get_scheduled_tasks(payload)
+        get_audit_logger().record(
+            tool_name="get_scheduled_tasks",
+            input_payload=payload.model_dump(),
+            output_payload=result.model_dump(),
+        )
+        return [types.TextContent(type="text", text=result.model_dump_json(indent=2))]
+
     if name == "get_prefetch_entries":
         payload = GetPrefetchEntriesInput(**arguments)
         result = await get_prefetch_entries(payload)
@@ -237,6 +268,8 @@ async def main() -> None:
     logger.info("SIFT MFT backend registered.")
     set_evidence_backend(SiftEvidenceDiscoveryBackend())
     logger.info("SIFT evidence discovery backend registered.")
+    set_scheduled_tasks_backend(SiftScheduledTasksBackend())
+    logger.info("SIFT scheduled-tasks backend registered.")
     init_audit_logger()
     logger.info("Audit logger initialised.")
     async with stdio_server() as (read_stream, write_stream):

@@ -466,3 +466,61 @@ ojuri/mcp_server/server.py (tool entry + dispatch);
 ojuri/agents/loop.py (--allowedTools);
 ojuri/agents/investigator/system_prompt.md (execution-evidence guidance);
 tests/unit/test_userassist.py; tests/integration/test_userassist.py.
+
+---
+
+## 2026-05-22 — Scheduled-tasks primitive (get_scheduled_tasks), Strategy E
+
+**Context:** The MVP had six primitives covering registry/HKCU persistence,
+execution evidence, prefetch, MFT and discovery — but no coverage of Windows
+Scheduled Tasks, which are a *primary* attacker persistence vector and are
+frequently **stealthier than Run keys** (a task can fire on
+logon/boot/idle/schedule and run an arbitrary command as SYSTEM). On disk each
+task is a self-describing XML document under `Windows/System32/Tasks/`
+(no extension, optionally nested in subfolders).
+**Decision:** Add `get_scheduled_tasks(tasks_directory_path)` as the 7th
+implemented primitive. Parse the task XML with the **Python stdlib
+`xml.etree.ElementTree`** — no subprocess, no external tool. Extract task name
+(from the file's path relative to `Tasks/`), exec actions, trigger types,
+run-as principal + run level, registration date, author, description, and
+enabled flag. Tolerant of malformed XML: skip-and-record (mirrors
+`get_prefetch_entries`), never abort the sweep.
+**Alternatives considered:**
+- *RegRipper / a registry plugin* — rejected: scheduled-task definitions live
+  as on-disk XML, not (only) in the registry; the XML is the authoritative,
+  court-vetted source and needs no third-party tool.
+- *Subprocess to `schtasks`/PowerShell* — rejected: requires a live Windows
+  host, breaks the offline read-only evidence model, and adds a dependency.
+- *Reuse `SiftEvidenceDiscoveryBackend`* — rejected: discovery *locates*
+  artefact paths; parsing task content is a separate concern. A new
+  `SiftScheduledTasksBackend` keeps the boundary clean and matches the existing
+  one-backend-per-domain naming convention.
+**New backend strategy:** This is **Strategy E (pure-Python XML parse)** —
+Strategy D's filesystem walk extended with stdlib XML parsing. Called out
+separately from D because the *output* is parsed artefact content rather than a
+list of paths, and it lives in its own backend. Strategy count: 4 → 5;
+implemented primitives: 6 → 7; remaining roadmap: 24 → 23.
+**Discovery gap closed:** `list_evidence_artefacts` did not previously surface
+the Tasks directory. It now returns `tasks_directories: list[str]` (the
+canonical `Windows/System32/Tasks` if present and non-empty) plus a
+`tasks_directories` count in `summary`, so the orchestrator can feed the path
+to `get_scheduled_tasks`.
+**Same allowedTools bug as run6 avoided:** `mcp__ojuri__get_scheduled_tasks`
+was added to `run_investigator()`'s `--allowedTools` in loop.py at creation
+time (placed between `get_userassist` and `get_prefetch_entries`).
+**Verification:** integration test against `rocba_test` parses **225 tasks, 0
+skipped** from the real `…/System32/Tasks` tree (>100 default Windows tasks);
+17 unit tests cover input validation, schema constraints, and the parser
+(basic task, multiple triggers, multiple actions, GroupId principal, nested
+task names, malformed-XML tolerance, deterministic sort). Full suite green.
+**Related:** ARCHITECTURE.md §5.1, §5.2.4 (discovery extension), §5.2.7, §5.3
+(Strategy E); REQUIREMENTS.md (per-primitive table, stdlib-only);
+ojuri/mcp_server/primitives/scheduled_tasks.py;
+ojuri/mcp_server/backends/sift/scheduled_tasks.py (new backend);
+ojuri/mcp_server/backends/sift/evidence.py (tasks-dir discovery);
+ojuri/mcp_server/primitives/list_evidence_artefacts.py (tasks_directories);
+ojuri/mcp_server/backends/base.py (ScheduledTasksBackend ABC + helpers);
+ojuri/mcp_server/server.py (tool entry + dispatch + registration);
+ojuri/agents/loop.py (--allowedTools);
+ojuri/agents/investigator/system_prompt.md (persistence guidance);
+tests/unit/test_scheduled_tasks.py; tests/integration/test_scheduled_tasks.py.

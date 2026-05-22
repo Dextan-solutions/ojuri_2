@@ -2,7 +2,7 @@
 
 > **Version:** v0.1 (markdown source — generated `.docx` versioning tracked separately under `docs/architecture/`)
 > **Status:** Living document — Week 3 in progress
-> **Last updated:** 2026-05-17
+> **Last updated:** 2026-05-22
 > **See also:** [DECISIONS.md](./DECISIONS.md) · [SOURCE_PROMPT.md](./SOURCE_PROMPT.md) · [Agent design](../design/agents.md)
 
 ---
@@ -182,12 +182,12 @@ do anything the code below the boundary did not verify and record.
 
 ## 5. Capability Layer: Forensic Primitives
 
-### 5.1 Catalogue (29 analytical designed + 1 discovery, 6 implemented in MVP)
+### 5.1 Catalogue (29 analytical designed + 1 discovery, 7 implemented in MVP)
 
 A *primitive* answers one forensic question with a typed result. The full
 design catalogue is 29 analytical primitives plus 1 discovery primitive
 (`list_evidence_artefacts`, the mandatory first call that locates artefacts
-for the rest); 6 are implemented end-to-end. Status legend:
+for the rest); 7 are implemented end-to-end. Status legend:
 **✓ implemented** · **○ designed, not yet built**.
 
 | # | Primitive | Question it answers | Status |
@@ -197,7 +197,7 @@ for the rest); 6 are implemented end-to-end. Status legend:
 | 1a | `get_user_autostarts` | What per-user (HKCU) login persistence is configured? | ✓ |
 | 2 | `get_prefetch_entries` | What programs ran, when, how often? | ✓ |
 | 3 | `get_mft_timeline` | What is the NTFS filesystem timeline? | ✓ |
-| 4 | `get_scheduled_tasks` | What scheduled tasks exist? | ○ |
+| 4 | `get_scheduled_tasks` | What scheduled tasks exist (persistence)? | ✓ |
 | 5 | `get_services` | What Windows services are installed/auto-start? | ○ |
 | 6 | `get_userassist` | What did the interactive user launch (UserAssist)? | ✓ |
 | 7 | `get_shimcache` | What executables were seen (AppCompatCache)? | ○ |
@@ -224,10 +224,10 @@ for the rest); 6 are implemented end-to-end. Status legend:
 | 28 | `get_memory_netscan` | What network artefacts in a memory image? | ○ |
 
 The naming, typed-I/O, validation, and audit pattern is identical for all of
-them; the six implemented ones prove the pattern across four backend
+them; the seven implemented ones prove the pattern across five backend
 strategies (§5.3) — `get_user_autostarts` and `get_userassist` both reuse
 Strategy A, demonstrating that additional primitives slot into an existing
-strategy with no boundary change. The remaining 24 analytical primitives are
+strategy with no boundary change. The remaining 23 analytical primitives are
 roadmap (§12), not architectural unknowns.
 
 ### 5.2 Implemented primitives (full spec)
@@ -408,8 +408,10 @@ roadmap (§12), not architectural unknowns.
   - `prefetch_directories: list[str]` — the `Windows/Prefetch` directory iff
     it exists and contains `.pf` files.
   - `mft_files: list[str]` — the top-level `$MFT` iff present.
+  - `tasks_directories: list[str]` — the `Windows/System32/Tasks` directory
+    iff it exists and is non-empty (input to `get_scheduled_tasks`, §5.2.7).
   - `summary: dict[str, int]` — counts (`users`, `system_hives`,
-    `prefetch_directories`, `mft_files`).
+    `prefetch_directories`, `mft_files`, `tasks_directories`).
 - **Backend:** SIFT — a **pure-Python, read-only `os`/`pathlib` filesystem
   walk. No subprocess, no external tool.** Tolerant of partial results: a
   per-artefact `OSError` (EINVAL/EACCES on WOF reparse points and protected
@@ -421,12 +423,49 @@ roadmap (§12), not architectural unknowns.
   truth — profiles `fredr` + `srl-h` with non-None `NTUSER.DAT`, `SOFTWARE` +
   `SYSTEM` hives, exactly one `…/Windows/Prefetch`, and a `…/$MFT`.
 
-### 5.3 Design pattern — four backend strategies
+#### 5.2.7 `get_scheduled_tasks`
+
+- **Source:** `ojuri/mcp_server/primitives/scheduled_tasks.py`
+- **Role:** enumerate Windows Scheduled Tasks — a **primary attacker
+  persistence vector, frequently stealthier than Run keys**: a task can fire on
+  logon/boot/idle/schedule and run an arbitrary command as SYSTEM. On disk each
+  task is an XML document under `Windows/System32/Tasks/<TaskName>` (no
+  extension), optionally nested in subfolders.
+- **Input (`GetScheduledTasksInput`):**
+  - `tasks_directory_path: str` — absolute path to the Tasks directory (from
+    `list_evidence_artefacts`, §5.2.4). Validated by a `field_validator`
+    rejecting shell metacharacters (`; | & \` ( ) \n \r`), the `$(`/`${`
+    substitution forms, and `..` traversal; bare `$` is allowed (NTFS naming).
+- **Output (`GetScheduledTasksOutput`):**
+  - `primitive_name: "get_scheduled_tasks"` (literal, anti-spoof)
+  - `total_tasks: int`
+  - `tasks: list[ScheduledTask]` — each `{task_name, file_path, enabled,
+    actions[], triggers[], principal_user, principal_run_level, last_modified,
+    author, description}`. `task_name` is the full task path (e.g.
+    `\Microsoft\Windows\WindowsUpdate\Scheduled Start`) derived from the file's
+    location under `Tasks/`; `triggers` are human-readable types
+    (`Logon`/`Boot`/`Schedule`/`Idle`/…); sorted by `task_name`.
+  - `skipped: list[SkippedTask]` — one `{file_path, error_class, message}` per
+    file that failed to parse.
+  - `tasks_directory: str` — echoed input.
+- **Backend:** SIFT — `SiftScheduledTasksBackend`, a **pure-Python
+  `xml.etree.ElementTree` parse** of each on-disk task XML (namespace
+  `http://schemas.microsoft.com/windows/2004/02/mit/task`; files are UTF-16
+  with a BOM, decoded via the XML declaration). **No subprocess, no external
+  tool.** Tolerant of partial results: a malformed/unparseable file is recorded
+  in `skipped` and the walk continues — mirroring `get_prefetch_entries`. A
+  separate backend from discovery: discovery *locates* the Tasks directory;
+  this primitive *parses* its contents. *(Strategy E: pure-Python XML parse.)*
+- **Verification:** integration test against `rocba_test` parses **225 tasks,
+  0 skipped** from the real `…/System32/Tasks` tree (>100 default Windows
+  tasks), with deterministic name ordering and well-formed records.
+
+### 5.3 Design pattern — five backend strategies
 
 The architectural insight the MVP proves: **the capability layer is
 tool-agnostic.** A primitive defines a typed question and a typed answer; *how*
 the answer is produced is a backend concern hidden behind the trust boundary.
-The six implemented primitives deliberately exercise four different
+The seven implemented primitives deliberately exercise five different
 strategies — `get_user_autostarts` and `get_userassist` reuse Strategy A
 alongside `get_registry_autostarts`, proving a strategy carries more than one
 primitive (three, here):
@@ -437,11 +476,17 @@ primitive (three, here):
 | B. Direct library call | `get_prefetch_entries` | `pyscca` in-process | Official binding, no .NET, no subprocess, license-clean |
 | C. Subprocess + CSV | `get_mft_timeline` | `MFTECmd --csv`, BOM-aware parse | Mature, clean CSV; analyzeMFT was empirically broken |
 | D. Pure-Python filesystem walk | `list_evidence_artefacts` | `os`/`pathlib` read-only walk, no subprocess | Discovery needs no external tool; stdlib-only ⇒ runs on every platform |
+| E. Pure-Python XML parse | `get_scheduled_tasks` | `xml.etree.ElementTree` over on-disk task XML, no subprocess | Task files are self-describing XML; stdlib parse needs no external tool and runs on every platform |
 
-Same trust boundary, same Pydantic-typed output contract, six primitives
-across four implementations. This is why the remaining 24 primitives are roadmap and not
-risk: each new one slots into whichever of these four patterns fits its tool,
-behind an unchanged boundary, and inherits audit + validation for free.
+Strategy E is Strategy D's filesystem walk extended with stdlib XML parsing;
+it is called out separately because the *output* is parsed artefact content
+rather than a list of paths, and it lives in its own backend
+(`SiftScheduledTasksBackend`) — discovery *locates* the Tasks directory, this
+primitive *parses* it. Same trust boundary, same Pydantic-typed output
+contract, seven primitives across five implementations. This is why the
+remaining 23 primitives are roadmap and not risk: each new one slots into
+whichever of these patterns fits its tool, behind an unchanged boundary, and
+inherits audit + validation for free.
 
 ---
 
@@ -775,8 +820,8 @@ already exercises the detection logic.
 
 Detailed roadmap may move to `ROADMAP.md` if it grows; summary here:
 
-- **Primitives:** the remaining 24 in the §5.1 catalogue, each slotting into one
-  of the three proven backend strategies.
+- **Primitives:** the remaining 23 in the §5.1 catalogue, each slotting into one
+  of the five proven backend strategies.
 - **Memory forensics:** `get_memory_pslist`, `get_memory_netscan`, and
   multi-source correlation (memory ↔ disk artefacts).
 - **Live endpoint:** a backend that connects to a live triage agent rather than

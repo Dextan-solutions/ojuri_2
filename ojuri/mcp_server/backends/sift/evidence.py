@@ -51,6 +51,7 @@ class SiftEvidenceDiscoveryBackend(EvidenceDiscoveryBackend):
         system_hives = self._discover_system_hives(evidence_root, SystemHive)
         prefetch_directories = self._discover_prefetch_dirs(evidence_root)
         mft_files = self._discover_mft_files(evidence_root)
+        tasks_directories = self._discover_tasks_dirs(evidence_root)
 
         return DiscoveredEvidence(
             evidence_root=str(evidence_root),
@@ -58,11 +59,13 @@ class SiftEvidenceDiscoveryBackend(EvidenceDiscoveryBackend):
             system_hives=system_hives,
             prefetch_directories=prefetch_directories,
             mft_files=mft_files,
+            tasks_directories=tasks_directories,
             summary={
                 "users": len(user_profiles),
                 "system_hives": len(system_hives),
                 "prefetch_directories": len(prefetch_directories),
                 "mft_files": len(mft_files),
+                "tasks_directories": len(tasks_directories),
             },
         )
 
@@ -153,6 +156,20 @@ class SiftEvidenceDiscoveryBackend(EvidenceDiscoveryBackend):
             logger.warning("Prefetch dir unreadable under %s: %s", root, e)
             return []
         return [str(prefetch_dir)] if has_pf else []
+
+    # -- scheduled tasks ----------------------------------------------------
+    def _discover_tasks_dirs(self, root: Path) -> list[str]:
+        tasks_dir = root / "Windows" / "System32" / "Tasks"
+        try:
+            if not tasks_dir.is_dir():
+                return []
+            # A populated Tasks dir always holds at least one entry; an empty
+            # directory is not a useful artefact location.
+            has_entries = any(True for _ in os.scandir(tasks_dir))
+        except OSError as e:
+            logger.warning("Tasks dir unreadable under %s: %s", root, e)
+            return []
+        return [str(tasks_dir)] if has_entries else []
 
     # -- $MFT ---------------------------------------------------------------
     def _discover_mft_files(self, root: Path) -> list[str]:
