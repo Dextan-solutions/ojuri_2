@@ -423,3 +423,46 @@ abstraction: narrative caps exist as safety ceilings, not content
 limits.
 Related: ojuri/agents/finding.py; ojuri/agents/auditor_verdict.py;
 tests/unit/test_finding_schema.py; tests/unit/test_auditor_verdict_schema.py.
+
+---
+
+## 2026-05-22 — Execution-evidence primitive (get_userassist)
+Context: get_user_autostarts (the 5th primitive, 2026-05-18) answers what is
+*configured* to autostart for a user, but nothing in the catalogue answered
+what the user *actually ran*. UserAssist
+(HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist) records
+every program launched from the Explorer shell (Start menu, double-click)
+with a run count and last-execution time — the per-user execution counterpart
+to the per-user configuration that get_user_autostarts already covers. It was
+catalogue row #6 (§5.1), previously designed-not-built.
+Decision: Add get_userassist(ntuser_hive_path) as the 6th implemented
+primitive. Same SIFT backend (SiftRegistryBackend, new method), same rip.pl
+subprocess pattern, plugin 'userassist' (which ROT13-decodes the value names).
+Input is a single NTUSER.DAT hive (called once per user); output mirrors
+get_user_autostarts: typed entries with primitive_name anti-spoof literal,
+total_entries, username derived from the hive path's parent directory.
+Parser: a bare-timestamp line ("YYYY-MM-DD HH:MM:SSZ") sets the execution
+time for the indented "<program> (<count>)" lines beneath it; the tolerant
+scan skips lines it cannot parse (including the "no time stamps" session
+counters, which are bookkeeping not executions).
+Note on dating: the task brief specified a "2026-05-19" entry, but the
+decision is recorded with the actual current date (2026-05-22) to keep the
+log truthful — backdating a decision log is the wrong precedent.
+Out of scope for v0: focus_time_ms is always None — the 'userassist' plugin
+(v.20170204) does not emit per-entry focus time; the field exists so a
+focus-time-aware backend can populate it later.
+Same allowedTools bug as run6 avoided: mcp__ojuri__get_userassist was added
+to run_investigator()'s --allowedTools in loop.py at creation time.
+Rationale: Highly complementary to get_user_autostarts for the demo
+narrative (configured vs. actually-run) and to get_prefetch_entries
+(per-user vs. machine-wide execution). Backend strategy A (subprocess+regex)
+now carries three primitives, reinforcing that a strategy is not 1:1 with a
+primitive.
+Related: ARCHITECTURE.md §5.1, §5.2.6, §5.3;
+ojuri/mcp_server/primitives/userassist.py;
+ojuri/mcp_server/backends/sift/registry.py (get_userassist + parser);
+ojuri/mcp_server/backends/base.py (ABC method);
+ojuri/mcp_server/server.py (tool entry + dispatch);
+ojuri/agents/loop.py (--allowedTools);
+ojuri/agents/investigator/system_prompt.md (execution-evidence guidance);
+tests/unit/test_userassist.py; tests/integration/test_userassist.py.

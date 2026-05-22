@@ -27,6 +27,8 @@ logger = logging.getLogger("ojuri.backends.sift.registry")
 
 SUBPROCESS_TIMEOUT_SECONDS = 60
 PLUGINS_FOR_AUTOSTARTS = ("run", "runonceex", "svcdll")
+# Per-user execution evidence (get_userassist) uses the 'userassist' plugin.
+PLUGINS_FOR_USERASSIST = ("userassist",)
 # Maps each plugin to the mechanism name to record in AutostartEntry.mechanism.
 PLUGIN_MECHANISM = {
     "run": "Run",
@@ -41,7 +43,10 @@ class SiftRegistryBackend(RegistryBackend):
     def __init__(self) -> None:
         self.rip_path = find_rip_pl()
         self.plugins_dir = find_plugins_dir()
-        verify_plugins_available(self.plugins_dir, list(PLUGINS_FOR_AUTOSTARTS))
+        verify_plugins_available(
+            self.plugins_dir,
+            list(PLUGINS_FOR_AUTOSTARTS) + list(PLUGINS_FOR_USERASSIST),
+        )
         logger.info(
             "SiftRegistryBackend initialized. rip=%s plugins=%s",
             self.rip_path, self.plugins_dir,
@@ -161,6 +166,91 @@ class SiftRegistryBackend(RegistryBackend):
                         hive_source=str(hive_path),
                         username=username,
                     ))
+        return entries
+
+    async def get_userassist(self, ntuser_hive_path: Path) -> list:
+        """Run the 'userassist' plugin against a single NTUSER.DAT hive and
+        return the user's program-execution records.
+
+        UserAssist lives under
+        HKCU\\Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\UserAssist
+        in each user's NTUSER.DAT. The RegRipper 'userassist' plugin decodes the
+        ROT13-encoded value names and prints, per timestamp, the programs the
+        user launched via Explorer with their run counts. We return one
+        UserassistEntry per timestamped program record.
+        """
+        # Lazy import to avoid circular reference at module load.
+        from ojuri.mcp_server.primitives.userassist import UserassistEntry
+
+        if not ntuser_hive_path.is_file():
+            raise FileNotFoundError(f"NTUSER.DAT hive not found: {ntuser_hive_path}")
+
+        # Derive the profile owner from the path: .../Users/fredr/NTUSER.DAT -> "fredr".
+        username = ntuser_hive_path.parent.name or None
+
+        raw = await self._run_plugin("userassist", ntuser_hive_path)
+        results: list[UserassistEntry] = self._parse_userassist_output(
+            raw, ntuser_hive_path, username
+        )
+
+        # Deterministic sort: by program name, then last-execution time.
+        results.sort(key=lambda e: (e.program_name.lower(), e.last_executed_utc or ""))
+        return results
+
+    # A bare timestamp line emitted by getDateFromEpoch()+"Z": "2020-11-09 22:30:14Z".
+    # Anchored at start so the "LastWrite Time 2014-..." header is NOT matched.
+    _UA_TS_RE = re.compile(r"^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})Z\s*$")
+    # An entry line under a timestamp: indented "<decoded name> (<count>)".
+    # Greedy left side lets the trailing "(<digits>)" anchor the run count.
+    _UA_ENTRY_RE = re.compile(r"^\s+(.+)\s+\((\d+)\)\s*$")
+
+    def _parse_userassist_output(
+        self, raw_output: str, hive_path: Path, username: str | None
+    ) -> list:
+        """Parse RegRipper 'userassist' text output into UserassistEntry records.
+
+        The plugin prints, for each UserAssist GUID subkey, timestamp groups:
+
+            2020-11-09 22:30:14Z
+              C:\\Path\\To\\Program.exe (4)
+              {GUID-ref}\\App (2)
+
+            Value names with no time stamps:
+              UEME_CTLSESSION
+
+        We track the current timestamp and emit one entry per "<name> (<count>)"
+        line beneath it. The "no time stamps" block lines have no "(<count>)"
+        suffix, so the entry regex skips them — they are session bookkeeping,
+        not program executions. Any line we cannot parse is silently skipped;
+        a malformed line never aborts the parse.
+        """
+        from ojuri.mcp_server.primitives.userassist import UserassistEntry
+
+        entries: list[UserassistEntry] = []
+        current_ts: str | None = None
+
+        for line in raw_output.splitlines():
+            m = self._UA_TS_RE.match(line)
+            if m:
+                current_ts = m.group(1) + "Z"
+                continue
+            m = self._UA_ENTRY_RE.match(line)
+            if m:
+                name = m.group(1).strip()
+                if not name:
+                    continue
+                try:
+                    count = int(m.group(2))
+                except ValueError:
+                    count = None
+                entries.append(UserassistEntry(
+                    program_name=name,
+                    run_count=count,
+                    focus_time_ms=None,
+                    last_executed_utc=current_ts,
+                    hive_source=str(hive_path),
+                    username=username,
+                ))
         return entries
 
     async def _run_plugin(self, plugin_name: str, hive_path: Path) -> str:

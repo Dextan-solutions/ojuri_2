@@ -182,12 +182,12 @@ do anything the code below the boundary did not verify and record.
 
 ## 5. Capability Layer: Forensic Primitives
 
-### 5.1 Catalogue (29 analytical designed + 1 discovery, 5 implemented in MVP)
+### 5.1 Catalogue (29 analytical designed + 1 discovery, 6 implemented in MVP)
 
 A *primitive* answers one forensic question with a typed result. The full
 design catalogue is 29 analytical primitives plus 1 discovery primitive
 (`list_evidence_artefacts`, the mandatory first call that locates artefacts
-for the rest); 5 are implemented end-to-end. Status legend:
+for the rest); 6 are implemented end-to-end. Status legend:
 **✓ implemented** · **○ designed, not yet built**.
 
 | # | Primitive | Question it answers | Status |
@@ -199,7 +199,7 @@ for the rest); 5 are implemented end-to-end. Status legend:
 | 3 | `get_mft_timeline` | What is the NTFS filesystem timeline? | ✓ |
 | 4 | `get_scheduled_tasks` | What scheduled tasks exist? | ○ |
 | 5 | `get_services` | What Windows services are installed/auto-start? | ○ |
-| 6 | `get_userassist` | What did the interactive user launch (UserAssist)? | ○ |
+| 6 | `get_userassist` | What did the interactive user launch (UserAssist)? | ✓ |
 | 7 | `get_shimcache` | What executables were seen (AppCompatCache)? | ○ |
 | 8 | `get_amcache` | What executables are recorded in Amcache? | ○ |
 | 9 | `get_shellbags` | What folders were browsed (ShellBags)? | ○ |
@@ -224,11 +224,11 @@ for the rest); 5 are implemented end-to-end. Status legend:
 | 28 | `get_memory_netscan` | What network artefacts in a memory image? | ○ |
 
 The naming, typed-I/O, validation, and audit pattern is identical for all of
-them; the five implemented ones prove the pattern across four backend
-strategies (§5.3) — `get_user_autostarts` reuses Strategy A, demonstrating
-that a second primitive slots into an existing strategy with no boundary
-change. The remaining 25 analytical primitives are roadmap (§12), not
-architectural unknowns.
+them; the six implemented ones prove the pattern across four backend
+strategies (§5.3) — `get_user_autostarts` and `get_userassist` both reuse
+Strategy A, demonstrating that additional primitives slot into an existing
+strategy with no boundary change. The remaining 24 analytical primitives are
+roadmap (§12), not architectural unknowns.
 
 ### 5.2 Implemented primitives (full spec)
 
@@ -291,6 +291,50 @@ architectural unknowns.
   (Layer-1 architectural invariants; Layer-2 empirical ground truth).
 - **Out of scope for v0 (roadmap):** Winlogon (Shell, Userinit) and the
   Shell Folders `Startup` user-scope persistence vectors.
+
+#### 5.2.6 `get_userassist`
+
+- **Source:** `ojuri/mcp_server/primitives/userassist.py`
+- **Role:** the **execution-evidence** companion to `get_user_autostarts`.
+  Where `get_user_autostarts` shows what is *configured* to autostart for a
+  user, `get_userassist` shows what the user *actually ran*: every program
+  launched from the Explorer shell (Start menu, double-click) is recorded
+  under `HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\UserAssist`
+  in that user's `NTUSER.DAT`, with a run count and a last-execution time.
+  The pair is highly complementary — a configured autostart corroborated by a
+  UserAssist run record is far stronger evidence than either alone — and it
+  also complements `get_prefetch_entries` (machine-wide execution).
+- **Input (`GetUserassistInput`):**
+  - `ntuser_hive_path: str` — absolute path to one user's `NTUSER.DAT`, from
+    `list_evidence_artefacts` (`user_profiles[].ntuser_dat`). Single hive, not
+    a list: the orchestrator calls once per user.
+  - Validated by the same `field_validator` as `get_user_autostarts`,
+    rejecting shell metacharacters (`; | & \` ( ) \n \r`), `$(`/`${` shell
+    substitution, and `..` traversal — `$` alone is allowed (NTFS naming).
+- **Output (`GetUserassistOutput`):**
+  - `primitive_name: "get_userassist"` (literal, anti-spoof)
+  - `total_entries: int`
+  - `entries: list[UserassistEntry]` where each entry is
+    `{program_name, run_count|None, focus_time_ms|None, last_executed_utc|None,
+    hive_source, username|None}`; sorted by
+    `(program_name, last_executed_utc)`. `username` is derived from the hive
+    path's parent directory (`.../Users/fredr/NTUSER.DAT` → `fredr`). An empty
+    list is a valid result and is itself a finding (UserAssist absent or
+    disabled).
+  - `ntuser_hive_path: str` — echoed input.
+- **Backend:** SIFT — `rip.pl` (RegRipper3) `userassist` plugin run as a
+  subprocess; the plugin ROT13-decodes the value names and prints, per
+  timestamp, the programs the user launched with run counts. Output parsed by
+  regex into typed records (a bare-timestamp line sets the execution time for
+  the indented `<program> (<count>)` lines beneath it).
+  *(Strategy A: subprocess + regex — reused, not a new strategy.)*
+- **Verification:** integration test against `rocba_test` fredr `NTUSER.DAT`
+  (Layer-1 architectural invariants; Layer-2 empirical ground truth).
+- **Out of scope for v0:** `focus_time_ms` is always `None` — the RegRipper
+  `userassist` plugin (v.20170204) does not emit per-entry focus time; the
+  field exists so the schema can carry it when a focus-time-aware backend is
+  added. Value names with no recorded timestamp (session counters such as
+  `UEME_CTLSESSION`) are not returned — they are bookkeeping, not executions.
 
 #### 5.2.2 `get_prefetch_entries`
 
@@ -382,19 +426,20 @@ architectural unknowns.
 The architectural insight the MVP proves: **the capability layer is
 tool-agnostic.** A primitive defines a typed question and a typed answer; *how*
 the answer is produced is a backend concern hidden behind the trust boundary.
-The five implemented primitives deliberately exercise four different
-strategies — `get_user_autostarts` reuses Strategy A alongside
-`get_registry_autostarts`, proving a strategy carries more than one primitive:
+The six implemented primitives deliberately exercise four different
+strategies — `get_user_autostarts` and `get_userassist` reuse Strategy A
+alongside `get_registry_autostarts`, proving a strategy carries more than one
+primitive (three, here):
 
 | Strategy | Primitive | Mechanism | Why chosen |
 |----------|-----------|-----------|------------|
-| A. Subprocess + regex | `get_registry_autostarts`, `get_user_autostarts` | `rip.pl` multi-plugin, parse stdout | RegRipper is the de-facto registry tool; no clean library |
+| A. Subprocess + regex | `get_registry_autostarts`, `get_user_autostarts`, `get_userassist` | `rip.pl` plugin(s), parse stdout | RegRipper is the de-facto registry tool; no clean library |
 | B. Direct library call | `get_prefetch_entries` | `pyscca` in-process | Official binding, no .NET, no subprocess, license-clean |
 | C. Subprocess + CSV | `get_mft_timeline` | `MFTECmd --csv`, BOM-aware parse | Mature, clean CSV; analyzeMFT was empirically broken |
 | D. Pure-Python filesystem walk | `list_evidence_artefacts` | `os`/`pathlib` read-only walk, no subprocess | Discovery needs no external tool; stdlib-only ⇒ runs on every platform |
 
-Same trust boundary, same Pydantic-typed output contract, five primitives
-across four implementations. This is why the remaining 25 primitives are roadmap and not
+Same trust boundary, same Pydantic-typed output contract, six primitives
+across four implementations. This is why the remaining 24 primitives are roadmap and not
 risk: each new one slots into whichever of these four patterns fits its tool,
 behind an unchanged boundary, and inherits audit + validation for free.
 
@@ -730,7 +775,7 @@ already exercises the detection logic.
 
 Detailed roadmap may move to `ROADMAP.md` if it grows; summary here:
 
-- **Primitives:** the remaining 25 in the §5.1 catalogue, each slotting into one
+- **Primitives:** the remaining 24 in the §5.1 catalogue, each slotting into one
   of the three proven backend strategies.
 - **Memory forensics:** `get_memory_pslist`, `get_memory_netscan`, and
   multi-source correlation (memory ↔ disk artefacts).

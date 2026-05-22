@@ -15,6 +15,7 @@ if TYPE_CHECKING:
     # Import only for type hints; avoid runtime cycle with primitives module.
     from ojuri.mcp_server.primitives.registry_autostarts import AutostartEntry
     from ojuri.mcp_server.primitives.user_autostarts import UserAutostartEntry
+    from ojuri.mcp_server.primitives.userassist import UserassistEntry
     from ojuri.mcp_server.primitives.prefetch_entries import (
         PrefetchEntry,
         SkippedPrefetch,
@@ -67,6 +68,30 @@ class RegistryBackend(ABC):
             list of UserAutostartEntry, sorted by (mechanism, name) for
             determinism. An empty list is a valid result (no per-user
             persistence configured) and is itself a finding.
+
+        Raises:
+            FileNotFoundError if ntuser_hive_path does not exist.
+            BackendError if the backend's tool invocation fails irrecoverably.
+        """
+        raise NotImplementedError
+
+    @abstractmethod
+    async def get_userassist(
+        self, ntuser_hive_path: Path
+    ) -> list["UserassistEntry"]:
+        """Return per-user (HKCU) UserAssist execution records from a single
+        NTUSER.DAT hive.
+
+        Args:
+            ntuser_hive_path: path to one user's NTUSER.DAT (contains the
+                HKCU UserAssist key recording programs the user launched via
+                Explorer). The path comes from list_evidence_artefacts
+                discovery; call once per user.
+
+        Returns:
+            list of UserassistEntry, sorted by (program_name, last_executed_utc)
+            for determinism. An empty list is a valid result (UserAssist absent
+            or disabled) and is itself a finding.
 
         Raises:
             FileNotFoundError if ntuser_hive_path does not exist.
