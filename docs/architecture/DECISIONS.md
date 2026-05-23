@@ -567,3 +567,71 @@ installers.
 ojuri/mcp_server/backends/sift/browser_artifacts.py;
 ojuri/mcp_server/backends/base.py (BrowserBackend ABC);
 ojuri/mcp_server/server.py; ojuri/agents/loop.py.
+
+---
+
+## 2026-05-23 — First memory primitive (`get_memory_pslist`), Volatility via subprocess
+
+**Context:** Ojuri's eight primitives all read **disk** artefacts; none could
+say what was actually *running* when a machine was captured. The Rocba case has
+an 18 GB raw memory image (Win10 19041, captured 2020-11-16 02:32 UTC) showing
+processes — e.g. `iCloudDrive.ex` — that run in memory yet appear in **no**
+on-disk autostart, a persistence-vector discrepancy the disk primitives cannot
+detect alone. This primitive is also the foundation for the Correlator agent
+(next commit).
+
+**Decision 1 — subprocess to Volatility 3 (Strategy A), not the pip
+`volatility3` library.** `SiftMemoryBackend` spawns `vol` and parses its TSV
+output, exactly as the RegRipper primitives spawn `rip.pl`.
+**Alternatives:** in-process `import volatility3` (rejected — Volatility's public
+surface is built for its CLI/`automagic` plumbing, its library API is
+under-documented and version-volatile, and an in-process framework that itself
+shells out and writes a symbol cache is **harder to inspect for a forensic
+audit** than a single subprocess with captured argv/stdout/stderr); a
+third-party wrapper (rejected — dependency, not court-vetted).
+**Rationale:** subprocess is the most inspectable, most defensible path and
+reuses the proven Strategy-A pattern. It also keeps Volatility out of the
+Python import graph, so the MCP server and tests load with no heavy dependency.
+
+**Decision 2 — two-subprocess pattern (`windows.info` then `windows.pslist`).**
+`windows.info` yields capture time (SystemTime) and OS build
+(`NtMajor.NtMinor` + the build component of `Major/Minor` → `10.0.19041`);
+`windows.pslist` yields the process rows. `windows.info` is best-effort (its
+failure degrades to `capture_time_utc=None`/`os_build=None` but pslist still
+runs); pslist tolerates a mid-stream crash (returns rows parsed before a
+non-zero exit). Two calls, not one, because the capture metadata and the
+process list are independent plugins and the metadata must not be able to abort
+the substantive result.
+
+**Decision 3 — `--memory-image` is an OPTIONAL orchestrator flag.** Not all
+cases have memory, so unlike `--evidence-root` it is not required; when absent,
+the loop is the unchanged two-agent loop and `get_memory_pslist` is simply never
+called. Its path is validated for shell-safety/absoluteness but **not**
+whitelisted to `/evidence/` — memory images live outside the evidence mount
+(e.g. `/cases/<id>/<name>-Memory/<name>.raw`), and the discovery primitive does
+not (yet) locate them. The memory-image input validator mirrors this: same
+metacharacter/`$(`/`..` rejection, no `/evidence/` prefix requirement.
+
+**Empirical / caveat — EPROCESS name truncation.** `image_file_name` comes from
+the kernel's fixed 15-byte `EPROCESS.ImageFileName` buffer, so long names
+truncate: `iCloudDrive.exe` appears as `iCloudDrive.ex`. The integration test
+asserts the truncated form; the Correlator (next) must allow for truncation when
+matching memory names to full on-disk paths. The Rocba run returned 2,186
+process rows (many short-lived `Teams.exe` children), build `10.0.19041`,
+capture `2020-11-16T02:32:38+00:00`.
+
+**Symbol cache.** Volatility downloads kernel symbols to
+`~/.volatility3/symbols/` on first contact with a build (slow once, cached
+after); configurable via `OJURI_VOLATILITY_SYMBOLS`. Hence the 600 s pslist
+timeout for a cold run (≈10 s warm on this instance).
+
+**Next commit:** the Correlator agent — autonomous memory ↔ disk discrepancy
+detection running after the Auditor, emitting a typed `CorrelationReport`
+(ARCHITECTURE.md §8.1).
+
+**Related:** ARCHITECTURE.md §5.1, §5.2.9, §5.3 (Strategy A, 4 primitives across
+two tool families), §8.1, §12; ojuri/mcp_server/primitives/memory_pslist.py;
+ojuri/mcp_server/backends/sift/memory_pslist.py;
+ojuri/mcp_server/backends/base.py (MemoryBackend ABC);
+ojuri/mcp_server/server.py; ojuri/agents/loop.py
+(`--memory-image`); ojuri/agents/investigator/system_prompt.md.

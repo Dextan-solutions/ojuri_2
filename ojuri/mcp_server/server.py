@@ -22,6 +22,7 @@ from ojuri.mcp_server.backends.base import (
     set_evidence_backend,
     set_scheduled_tasks_backend,
     set_browser_backend,
+    set_memory_backend,
 )
 from ojuri.mcp_server.backends.sift.registry import SiftRegistryBackend
 from ojuri.mcp_server.backends.sift.prefetch import SiftPrefetchBackend
@@ -29,6 +30,7 @@ from ojuri.mcp_server.backends.sift.mft import SiftMftBackend
 from ojuri.mcp_server.backends.sift.evidence import SiftEvidenceDiscoveryBackend
 from ojuri.mcp_server.backends.sift.scheduled_tasks import SiftScheduledTasksBackend
 from ojuri.mcp_server.backends.sift.browser_artifacts import SiftBrowserBackend
+from ojuri.mcp_server.backends.sift.memory_pslist import SiftMemoryBackend
 from ojuri.mcp_server.primitives.hello_world import (
     HelloWorldInput,
     hello_world,
@@ -64,6 +66,10 @@ from ojuri.mcp_server.primitives.scheduled_tasks import (
 from ojuri.mcp_server.primitives.browser_artifacts import (
     GetBrowserArtefactsInput,
     get_browser_artifacts,
+)
+from ojuri.mcp_server.primitives.memory_pslist import (
+    GetMemoryPslistInput,
+    get_memory_pslist,
 )
 
 logger = logging.getLogger("ojuri.mcp_server")
@@ -153,6 +159,20 @@ async def list_tools() -> list[types.Tool]:
                 "aborting. Pure-Python (stdlib sqlite3); no subprocess."
             ),
             inputSchema=GetBrowserArtefactsInput.model_json_schema(),
+        ),
+        types.Tool(
+            name="get_memory_pslist",
+            description=(
+                "Returns the running process list from a Windows memory image "
+                "via Volatility 3. Provides runtime evidence to correlate with "
+                "disk-persistence findings: a process running in memory but not "
+                "configured on disk may indicate a non-standard persistence "
+                "vector or a transient payload. Input is the memory image path "
+                "(e.g. .raw, .mem, .dmp). Volatility's first run for an image "
+                "downloads symbol tables to ~/.volatility3/symbols/ -- slow "
+                "once, fast after."
+            ),
+            inputSchema=GetMemoryPslistInput.model_json_schema(),
         ),
         types.Tool(
             name="get_prefetch_entries",
@@ -258,6 +278,16 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
         )
         return [types.TextContent(type="text", text=result.model_dump_json(indent=2))]
 
+    if name == "get_memory_pslist":
+        payload = GetMemoryPslistInput(**arguments)
+        result = await get_memory_pslist(payload)
+        get_audit_logger().record(
+            tool_name="get_memory_pslist",
+            input_payload=payload.model_dump(),
+            output_payload=result.model_dump(),
+        )
+        return [types.TextContent(type="text", text=result.model_dump_json(indent=2))]
+
     if name == "get_prefetch_entries":
         payload = GetPrefetchEntriesInput(**arguments)
         result = await get_prefetch_entries(payload)
@@ -307,6 +337,8 @@ async def main() -> None:
     logger.info("SIFT scheduled-tasks backend registered.")
     set_browser_backend(SiftBrowserBackend())
     logger.info("SIFT browser-artefacts backend registered.")
+    set_memory_backend(SiftMemoryBackend())
+    logger.info("SIFT memory backend registered.")
     init_audit_logger()
     logger.info("Audit logger initialised.")
     async with stdio_server() as (read_stream, write_stream):

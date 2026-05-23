@@ -15,10 +15,10 @@ Architecture:
     server module's list_tools(), so adding a primitive updates the prompt.
   * Both agents are launched with --allowedTools for a surgical permission
     grant (claude -p defaults to DENYING tool calls — there is no human to
-    approve them). The Investigator may call the 7 Ojuri MCP primitives
+    approve them). The Investigator may call the 9 Ojuri MCP primitives
     (list_evidence_artefacts, get_registry_autostarts, get_user_autostarts,
-    get_userassist, get_scheduled_tasks, get_prefetch_entries,
-    get_mft_timeline) plus Write. The
+    get_userassist, get_scheduled_tasks, get_browser_artifacts,
+    get_memory_pslist, get_prefetch_entries, get_mft_timeline) plus Write. The
     Auditor may only call Read and Write,
     and additionally runs with --strict-mcp-config so no MCP tools are even
     loaded. This prevents prompt-injection escalation into arbitrary tools.
@@ -126,6 +126,17 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
             "from this via list_evidence_artefacts."
         ),
     )
+    parser.add_argument(
+        "--memory-image",
+        default=None,
+        help=(
+            "Optional absolute path to a Windows memory image (.raw/.mem/.dmp) "
+            "for get_memory_pslist. NOT all cases have memory, so this is "
+            "optional. Unlike --evidence-root it is NOT restricted to the "
+            "/evidence/ mount: memory images live elsewhere (e.g. "
+            "/cases/<id>/<name>-Memory/<name>.raw)."
+        ),
+    )
     args = parser.parse_args(argv)
 
     # Resolve max iterations: CLI > env > default, then hard-cap.
@@ -167,6 +178,20 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         )
     if not Path(ev).is_dir():
         parser.error(f"--evidence-root is not an existing directory: {ev!r}")
+
+    # Validate --memory-image if provided. Same shell-metachar rejection as the
+    # evidence root, but deliberately NOT whitelisted to /evidence/: memory
+    # images live outside the evidence mount (e.g. /cases/<id>/Memory/).
+    if args.memory_image is not None:
+        mi = args.memory_image
+        if not mi.startswith("/"):
+            parser.error(f"--memory-image must be an absolute path: {mi!r}")
+        if ".." in mi or any(
+            c in mi for c in (";", "|", "&", "`", "$", "(", ")", "\n", "\r")
+        ):
+            parser.error(f"--memory-image contains unsafe characters: {mi!r}")
+        if not Path(mi).is_file():
+            parser.error(f"--memory-image is not an existing file: {mi!r}")
 
     return args
 
@@ -376,7 +401,7 @@ async def run_investigator(prompt: str, output_dir: Path, iteration: int) -> Pat
         prompt,
         "--output-format",
         "json",
-        # Surgical permission grant: the Investigator may call exactly the 8
+        # Surgical permission grant: the Investigator may call exactly the 9
         # Ojuri MCP primitives plus Write (to record findings_iterN.json).
         # claude -p defaults to DENYING tool calls (no human to approve), so
         # the allowed list is mandatory, not optional hardening.
@@ -387,6 +412,7 @@ async def run_investigator(prompt: str, output_dir: Path, iteration: int) -> Pat
         "mcp__ojuri__get_userassist",
         "mcp__ojuri__get_scheduled_tasks",
         "mcp__ojuri__get_browser_artifacts",
+        "mcp__ojuri__get_memory_pslist",
         "mcp__ojuri__get_prefetch_entries",
         "mcp__ojuri__get_mft_timeline",
         "Write",
@@ -534,6 +560,10 @@ async def main() -> int:
         "evidence_id": args.evidence_id,
         "evidence_root": args.evidence_root,
     }
+    # Memory is optional — only surface the path to the Investigator when a
+    # memory image was supplied. Its presence is what triggers get_memory_pslist.
+    if args.memory_image is not None:
+        evidence_paths["memory_image_path"] = args.memory_image
 
     print(
         f"[loop] evidence={args.evidence_id} max_iterations={args.max_iterations} "

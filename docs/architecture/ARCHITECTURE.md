@@ -182,12 +182,12 @@ do anything the code below the boundary did not verify and record.
 
 ## 5. Capability Layer: Forensic Primitives
 
-### 5.1 Catalogue (29 analytical designed + 1 discovery, 8 implemented in MVP)
+### 5.1 Catalogue (29 analytical designed + 1 discovery, 9 implemented in MVP)
 
 A *primitive* answers one forensic question with a typed result. The full
 design catalogue is 29 analytical primitives plus 1 discovery primitive
 (`list_evidence_artefacts`, the mandatory first call that locates artefacts
-for the rest); 8 are implemented end-to-end. Status legend:
+for the rest); 9 are implemented end-to-end. Status legend:
 **✓ implemented** · **○ designed, not yet built**.
 
 | # | Primitive | Question it answers | Status |
@@ -220,15 +220,16 @@ for the rest); 8 are implemented end-to-end. Status legend:
 | 24 | `get_alternate_data_streams` | What NTFS ADS exist? | ○ |
 | 25 | `get_file_hashes` | SHA-256 of a specified evidence file. | ○ |
 | 26 | `get_string_matches` | Where does a string/IOC appear (bounded)? | ○ |
-| 27 | `get_memory_pslist` | What processes in a memory image? | ○ |
+| 27 | `get_memory_pslist` | What processes in a memory image? | ✓ |
 | 28 | `get_memory_netscan` | What network artefacts in a memory image? | ○ |
 
 The naming, typed-I/O, validation, and audit pattern is identical for all of
-them; the eight implemented ones prove the pattern across six backend
-strategies (§5.3) — `get_user_autostarts` and `get_userassist` both reuse
-Strategy A, demonstrating that additional primitives slot into an existing
-strategy with no boundary change. The remaining 22 analytical primitives are
-roadmap (§12), not architectural unknowns.
+them; the nine implemented ones prove the pattern across six backend
+strategies (§5.3) — `get_user_autostarts`, `get_userassist`, and now
+`get_memory_pslist` all reuse Strategy A (the last across a *new tool family*,
+Volatility rather than RegRipper), demonstrating that additional primitives
+slot into an existing strategy with no boundary change. The remaining 21
+analytical primitives are roadmap (§12), not architectural unknowns.
 
 ### 5.2 Implemented primitives (full spec)
 
@@ -513,19 +514,86 @@ roadmap (§12), not architectural unknowns.
   test against the `rocba_test` `fredr` Edge profile, with real downloads
   recovered.
 
+#### 5.2.9 `get_memory_pslist`
+
+- **Source:** `ojuri/mcp_server/primitives/memory_pslist.py`
+- **Role:** **Ojuri's first memory primitive** and the foundation for the
+  correlator agent (§8 "Multi-source memory correlation"). Disk artefacts say
+  what was *configured* or *ran at some point*; a memory image says what was
+  *live at capture time*. The MVP run against the 18 GB Rocba capture (Win10
+  19041, captured 2020-11-16 02:32 UTC) returned **2,186 process rows** and
+  confirmed `iCloudDrive.ex` running at boot under explorer.exe while being
+  **absent from every HKCU/HKLM autostart on disk** — a non-standard
+  persistence vector, exactly the discrepancy the correlator agent is built to
+  surface.
+- **Input (`GetMemoryPslistInput`):**
+  - `memory_image_path: str` — absolute path to a Windows memory image
+    (`.raw`/`.mem`/`.dmp`). Validated by the same `field_validator` as the
+    other primitives — rejecting shell metacharacters (`; | & \` ( ) \n \r`),
+    the `$(`/`${` substitution forms, and `..` traversal; bare `$` is allowed.
+    **Deliberately NOT whitelisted to `/evidence/`:** memory images have no
+    canonical discovery location and live wherever they were captured (e.g.
+    `/cases/<id>/<name>-Memory/<name>.raw`). The discovery primitive does not
+    locate them; the orchestrator passes the path via an optional
+    `--memory-image` flag.
+- **Output (`GetMemoryPslistOutput`):**
+  - `primitive_name: "get_memory_pslist"` (literal, anti-spoof)
+  - `memory_image_path: str` — echoed input.
+  - `total_processes: int`
+  - `processes: list[Process]` — each `{pid, ppid, image_file_name,
+    thread_count|None, handle_count|None, session_id|None, wow64,
+    create_time_utc|None, exit_time_utc|None}`, sorted by `pid`. **Name
+    truncation:** `image_file_name` comes from the 15-byte kernel
+    `EPROCESS.ImageFileName` buffer and is therefore truncated for long names
+    (`iCloudDrive.exe` → `iCloudDrive.ex`); correlation against full on-disk
+    paths must allow for this.
+  - `capture_time_utc: str | None` — ISO-8601 UTC from `windows.info`
+    SystemTime.
+  - `os_build: str | None` — `NtMajor.NtMinor.Build` (e.g. `10.0.19041`) from
+    `windows.info`.
+- **Backend:** SIFT — `SiftMemoryBackend`, **subprocess to Volatility 3
+  (`vol`)** with TSV parsing. Two plugin calls per invocation:
+  `windows.info` (capture time + OS build, 300 s timeout) then `windows.pslist`
+  (the process rows, 600 s timeout). The `vol` binary is located at
+  `/usr/local/bin/vol`, falling back to `vol` on `PATH` (else `BackendError`).
+  *(Strategy A: subprocess + parse — reused, but a **new tool family**:
+  Volatility, not RegRipper. See §5.3.)*
+- **Volatility symbol-cache lifecycle:** Volatility downloads kernel symbol
+  tables (PDB → JSON) to `~/.volatility3/symbols/` on first contact with a
+  given kernel build — slow once (network + parse), fast on every subsequent
+  run against that build. The symbol directory is configurable via
+  `OJURI_VOLATILITY_SYMBOLS`. The 600 s pslist timeout exists to cover a cold
+  first run; the established cache on this instance returns in ~10 s.
+- **Tolerance:** `windows.info` is best-effort — if it fails entirely, the
+  primitive still runs `windows.pslist` and returns `capture_time_utc=None`/
+  `os_build=None`. `windows.pslist` tolerates a mid-stream Volatility crash:
+  rows parsed before a non-zero exit are returned with a logged warning; only a
+  hard failure with **no** rows raises `BackendError`. Individual malformed rows
+  are skipped, never aborting the parse.
+- **Verification:** 17 unit tests (input validation incl. `/cases/` acceptance,
+  schema constraints, both parsers — pslist column handling, `-`/`N/A` → None,
+  exit-time present/absent, Wow64 bool, malformed-row tolerance, and
+  windows.info capture-time/os-build extraction) plus an integration test
+  against the real Rocba image (2,186 processes; Teams/OneDrive/iCloud ground
+  truth; build `10.0.19041`).
+
 ### 5.3 Design pattern — six backend strategies
 
 The architectural insight the MVP proves: **the capability layer is
 tool-agnostic.** A primitive defines a typed question and a typed answer; *how*
 the answer is produced is a backend concern hidden behind the trust boundary.
-The eight implemented primitives deliberately exercise six different
-strategies — `get_user_autostarts` and `get_userassist` reuse Strategy A
-alongside `get_registry_autostarts`, proving a strategy carries more than one
-primitive (three, here):
+The nine implemented primitives deliberately exercise six different
+strategies — `get_user_autostarts`, `get_userassist`, and `get_memory_pslist`
+reuse Strategy A alongside `get_registry_autostarts`, proving a strategy
+carries more than one primitive (four, here) **across two distinct tool
+families**: RegRipper for the registry primitives, Volatility 3 for the memory
+primitive. The *strategy* — spawn a court-vetted CLI tool, parse its text
+output into typed records behind the trust boundary — is identical; only the
+tool ecosystem expanded:
 
 | Strategy | Primitive | Mechanism | Why chosen |
 |----------|-----------|-----------|------------|
-| A. Subprocess + regex | `get_registry_autostarts`, `get_user_autostarts`, `get_userassist` | `rip.pl` plugin(s), parse stdout | RegRipper is the de-facto registry tool; no clean library |
+| A. Subprocess + parse | `get_registry_autostarts`, `get_user_autostarts`, `get_userassist`, `get_memory_pslist` | `rip.pl` plugin(s) (registry) / `vol` plugins `windows.info` + `windows.pslist` (memory), parse stdout | RegRipper is the de-facto registry tool and Volatility 3 the de-facto memory tool; neither has a clean library path geared for forensic-audit inspection |
 | B. Direct library call | `get_prefetch_entries` | `pyscca` in-process | Official binding, no .NET, no subprocess, license-clean |
 | C. Subprocess + CSV | `get_mft_timeline` | `MFTECmd --csv`, BOM-aware parse | Mature, clean CSV; analyzeMFT was empirically broken |
 | D. Pure-Python filesystem walk | `list_evidence_artefacts` | `os`/`pathlib` read-only walk, no subprocess | Discovery needs no external tool; stdlib-only ⇒ runs on every platform |
@@ -537,8 +605,8 @@ it is called out separately because the *output* is parsed artefact content
 rather than a list of paths, and it lives in its own backend
 (`SiftScheduledTasksBackend`) — discovery *locates* the Tasks directory, this
 primitive *parses* it. Same trust boundary, same Pydantic-typed output
-contract, eight primitives across six implementations. This is why the
-remaining 22 primitives are roadmap and not risk: each new one slots into
+contract, nine primitives across six implementations. This is why the
+remaining 21 primitives are roadmap and not risk: each new one slots into
 whichever of these patterns fits its tool, behind an unchanged boundary, and
 inherits audit + validation for free.
 
@@ -779,7 +847,7 @@ duplicated here.** Summary of the selected design:
   error in the Investigator system prompt.
 - **Surgical permission grant (`--allowedTools`):** each agent's subprocess
   is launched with `--allowedTools` restricting it to the precise tools it
-  needs. The Investigator may call the 4 Ojuri MCP primitives plus `Write`
+  needs. The Investigator may call the 9 Ojuri MCP primitives plus `Write`
   (to record findings); the Auditor may only call `Read` and `Write` (and
   `--strict-mcp-config` ensures no MCP tools are loaded). This is required
   because `claude -p` defaults to *denying* tool calls (no human to approve),
@@ -800,6 +868,33 @@ excerpt. The orchestrator grants the Auditor `--add-dir` access to the
 the citation unverifiable: the verdict is `DISPUTED` (`citation_mismatch`). This
 closes the gap that made run3/run4 dispute every payload-level claim while
 keeping the chain itself hash-only.
+
+### 8.1 Multi-source memory correlation
+
+The 9th primitive `get_memory_pslist` (§5.2.9) gives the Investigator
+**runtime** evidence — what was actually executing when memory was captured —
+alongside the disk-persistence evidence the other eight primitives provide.
+This unlocks a class of reasoning the disk artefacts alone cannot support: a
+process *live in memory* but *configured nowhere on disk* (no HKLM/HKCU Run
+key, no scheduled task it can be matched to) is a signal of a non-standard
+persistence vector or a transient/injected payload.
+
+For autonomous discrepancy detection, **the next commit adds a Correlator
+agent** that runs *after* the Auditor has verified the Investigator's findings.
+Its job is purely cross-source: it compares the verified memory-process facts
+against the verified disk-persistence facts and emits a separate
+**`CorrelationReport`** containing typed **`CorrelationDiscrepancy`** records
+(e.g. "process X live in memory, parent explorer.exe, but absent from all
+autostart sources"). Because it consumes only *already-audited* findings, it
+inherits the audit chain's defensibility without needing tool access of its
+own.
+
+This is the topology shift: the **two-agent (Investigator + Auditor)** loop
+becomes **three-agent (+ Correlator)** *when, and only when, a memory image is
+provided* (the optional `--memory-image` flag). With no memory image the loop is
+unchanged. The name-truncation caveat from §5.2.9 (`iCloudDrive.exe` →
+`iCloudDrive.ex`) is a correlation concern the Correlator must handle when
+matching truncated memory names to full on-disk paths.
 
 The orchestrator (`ojuri/agents/loop.py`) is deterministic Python: it owns
 iteration, timeouts (Investigator 1800 s, Auditor 600 s), pre-flight chain
@@ -874,10 +969,16 @@ already exercises the detection logic.
 
 Detailed roadmap may move to `ROADMAP.md` if it grows; summary here:
 
-- **Primitives:** the remaining 22 in the §5.1 catalogue, each slotting into one
+- **Primitives:** the remaining 21 in the §5.1 catalogue, each slotting into one
   of the six proven backend strategies.
-- **Memory forensics:** `get_memory_pslist`, `get_memory_netscan`, and
-  multi-source correlation (memory ↔ disk artefacts).
+- **Memory forensics:** `get_memory_pslist` is **built** (§5.2.9, the first
+  memory primitive). Near-term: additional Volatility-backed memory primitives
+  reusing the same Strategy-A/`SiftMemoryBackend` pattern — `get_memory_netscan`
+  (network artefacts), `get_memory_malfind` (injected/unbacked executable
+  regions), `get_memory_pstree`/`get_memory_cmdline`, `get_memory_dlllist`. The
+  **immediate next commit is the Correlator agent** (§8.1): autonomous
+  memory ↔ disk discrepancy detection running after the Auditor, emitting a
+  typed `CorrelationReport`.
 - **Live endpoint:** a backend that connects to a live triage agent rather than
   a mounted image, behind the same primitive contract.
 - **Persistent learning loop:** feeding audited, verified findings back as

@@ -37,6 +37,11 @@ SIFT and is not pip-installable into an isolated venv there.
 - **python3-pyscca** (libscca Python bindings) — Prefetch parsing.
 - **RegRipper3** (`rip.pl` + Perl runtime) — registry autostarts.
 - **MFTECmd** (.NET 8 runtime + the binary) — `$MFT` timeline.
+- **Volatility 3** (`vol` binary + its `python3` runtime) — memory process
+  listing (`get_memory_pslist`). The backend prefers `/usr/local/bin/vol`,
+  falling back to `vol` on `PATH`. Volatility downloads kernel symbol tables to
+  `~/.volatility3/symbols/` on first use (user-writable; slow once, cached
+  after). Set **`OJURI_VOLATILITY_SYMBOLS`** to relocate that cache.
 
 ### Installation
 
@@ -65,6 +70,7 @@ rip.pl -h                       # RegRipper present
 python3 -c "import pyscca"      # libscca bindings importable
 MFTECmd                         # prints usage banner
 ewfmount -h                     # libewf FUSE mount present
+vol -h                          # Volatility 3 present (memory primitive)
 ```
 
 Set `OJURI_RIP_PL`, `OJURI_MFTECMD` if the binaries are not on `PATH`.
@@ -131,6 +137,7 @@ pip install -r requirements.txt
 | `get_userassist` | ✓ | ✓ | ✓ | RegRipper3 (`rip.pl`) |
 | `get_prefetch_entries` | ✓ | ✓ | ✓ | `pyscca` (libscca binding) |
 | `get_mft_timeline` | ✓ | ✓ | ✓ | MFTECmd |
+| `get_memory_pslist` | ✓ | ✓ | ✓ | Volatility 3 (`vol` binary + its `python3` runtime) |
 
 `list_evidence_artefacts` (the mandatory discovery primitive),
 `get_scheduled_tasks` (Scheduled Task XML enumeration), and

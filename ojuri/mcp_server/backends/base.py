@@ -31,6 +31,10 @@ if TYPE_CHECKING:
     from ojuri.mcp_server.primitives.browser_artifacts import (
         GetBrowserArtefactsOutput,
     )
+    from ojuri.mcp_server.primitives.memory_pslist import (
+        GetMemoryPslistOutput,
+        Process,
+    )
 
 
 class RegistryBackend(ABC):
@@ -363,3 +367,51 @@ def get_browser_backend() -> BrowserBackend:
             "Call set_browser_backend() at server startup."
         )
     return _active_browser_backend
+
+
+# ---- Memory backend -------------------------------------------------------
+
+
+class MemoryBackend(ABC):
+    """Abstract memory-image interface. Implementations parse a Windows memory
+    image (via Volatility 3) and return typed process records. Subprocess to
+    the ``vol`` binary (Strategy A — reused, distinct tool family)."""
+
+    @abstractmethod
+    async def get_memory_pslist(
+        self, memory_image_path: str
+    ) -> "GetMemoryPslistOutput":
+        """Return the running process list from a Windows memory image.
+
+        Args:
+            memory_image_path: absolute path to a memory image (.raw/.mem/.dmp).
+                Not restricted to the /evidence/ mount — memory images live
+                outside it (e.g. /cases/<id>/<name>-Memory/<name>.raw).
+
+        Returns:
+            GetMemoryPslistOutput with one Process per windows.pslist row plus
+            capture_time_utc and os_build from windows.info. An empty process
+            list is a valid (if unusual) result.
+
+        Raises:
+            FileNotFoundError if memory_image_path does not exist.
+            BackendError if the vol binary is missing or pslist fails outright.
+        """
+        raise NotImplementedError
+
+
+_active_memory_backend: MemoryBackend | None = None
+
+
+def set_memory_backend(backend: MemoryBackend) -> None:
+    global _active_memory_backend
+    _active_memory_backend = backend
+
+
+def get_memory_backend() -> MemoryBackend:
+    if _active_memory_backend is None:
+        raise BackendError(
+            "No memory backend registered. "
+            "Call set_memory_backend() at server startup."
+        )
+    return _active_memory_backend
