@@ -376,7 +376,7 @@ async def run_investigator(prompt: str, output_dir: Path, iteration: int) -> Pat
         prompt,
         "--output-format",
         "json",
-        # Surgical permission grant: the Investigator may call exactly the 7
+        # Surgical permission grant: the Investigator may call exactly the 8
         # Ojuri MCP primitives plus Write (to record findings_iterN.json).
         # claude -p defaults to DENYING tool calls (no human to approve), so
         # the allowed list is mandatory, not optional hardening.
@@ -386,6 +386,7 @@ async def run_investigator(prompt: str, output_dir: Path, iteration: int) -> Pat
         "mcp__ojuri__get_user_autostarts",
         "mcp__ojuri__get_userassist",
         "mcp__ojuri__get_scheduled_tasks",
+        "mcp__ojuri__get_browser_artifacts",
         "mcp__ojuri__get_prefetch_entries",
         "mcp__ojuri__get_mft_timeline",
         "Write",

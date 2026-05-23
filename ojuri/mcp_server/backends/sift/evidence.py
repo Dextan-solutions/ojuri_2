@@ -28,12 +28,21 @@ _SKIP_PROFILES = {"Default", "Default User", "Public", "All Users"}
 # Canonical system hives, in deterministic order.
 _SYSTEM_HIVES = ("SOFTWARE", "SYSTEM", "SECURITY", "SAM", "DEFAULT")
 
+# Per-user Chromium profile 'Default' folders, relative to the user profile
+# directory. A profile counts as discovered only if its History SQLite db
+# exists (input to get_browser_artifacts).
+_BROWSER_PROFILE_DEFAULTS = (
+    ("edge", ("AppData", "Local", "Microsoft", "Edge", "User Data", "Default")),
+    ("chrome", ("AppData", "Local", "Google", "Chrome", "User Data", "Default")),
+)
+
 
 class SiftEvidenceDiscoveryBackend(EvidenceDiscoveryBackend):
     """Filesystem-walk evidence-discovery backend for SIFT Workstation."""
 
     async def list_evidence_artefacts(self, evidence_root: Path):
         # Lazy import to avoid a circular reference at module load.
+        from ojuri.mcp_server.primitives.browser_artifacts import BrowserProfile
         from ojuri.mcp_server.primitives.list_evidence_artefacts import (
             DiscoveredEvidence,
             SystemHive,
@@ -52,6 +61,9 @@ class SiftEvidenceDiscoveryBackend(EvidenceDiscoveryBackend):
         prefetch_directories = self._discover_prefetch_dirs(evidence_root)
         mft_files = self._discover_mft_files(evidence_root)
         tasks_directories = self._discover_tasks_dirs(evidence_root)
+        browser_profiles = self._discover_browser_profiles(
+            evidence_root, user_profiles, BrowserProfile
+        )
 
         return DiscoveredEvidence(
             evidence_root=str(evidence_root),
@@ -60,12 +72,14 @@ class SiftEvidenceDiscoveryBackend(EvidenceDiscoveryBackend):
             prefetch_directories=prefetch_directories,
             mft_files=mft_files,
             tasks_directories=tasks_directories,
+            browser_profiles=browser_profiles,
             summary={
                 "users": len(user_profiles),
                 "system_hives": len(system_hives),
                 "prefetch_directories": len(prefetch_directories),
                 "mft_files": len(mft_files),
                 "tasks_directories": len(tasks_directories),
+                "browser_profiles": len(browser_profiles),
             },
         )
 
@@ -170,6 +184,36 @@ class SiftEvidenceDiscoveryBackend(EvidenceDiscoveryBackend):
             logger.warning("Tasks dir unreadable under %s: %s", root, e)
             return []
         return [str(tasks_dir)] if has_entries else []
+
+    # -- browser profiles ---------------------------------------------------
+    def _discover_browser_profiles(
+        self, root: Path, user_profiles: list, BrowserProfile
+    ) -> list:
+        """For each discovered user, emit any Chrome/Edge profile 'Default'
+        folder whose History database exists."""
+        profiles: list = []
+        for up in user_profiles:
+            user_dir = Path(up.profile_path)
+            for browser, rel in _BROWSER_PROFILE_DEFAULTS:
+                default_dir = user_dir.joinpath(*rel)
+                history_db = default_dir / "History"
+                try:
+                    if not (default_dir.is_dir() and os.path.isfile(history_db)):
+                        continue
+                except OSError as e:
+                    logger.warning(
+                        "browser profile unreadable for %s (%s): %s",
+                        up.username, browser, e,
+                    )
+                    continue
+                profiles.append(
+                    BrowserProfile(
+                        browser=browser,
+                        username=up.username,
+                        profile_path=str(default_dir),
+                    )
+                )
+        return profiles
 
     # -- $MFT ---------------------------------------------------------------
     def _discover_mft_files(self, root: Path) -> list[str]:

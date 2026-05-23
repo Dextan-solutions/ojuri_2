@@ -21,12 +21,14 @@ from ojuri.mcp_server.backends.base import (
     set_mft_backend,
     set_evidence_backend,
     set_scheduled_tasks_backend,
+    set_browser_backend,
 )
 from ojuri.mcp_server.backends.sift.registry import SiftRegistryBackend
 from ojuri.mcp_server.backends.sift.prefetch import SiftPrefetchBackend
 from ojuri.mcp_server.backends.sift.mft import SiftMftBackend
 from ojuri.mcp_server.backends.sift.evidence import SiftEvidenceDiscoveryBackend
 from ojuri.mcp_server.backends.sift.scheduled_tasks import SiftScheduledTasksBackend
+from ojuri.mcp_server.backends.sift.browser_artifacts import SiftBrowserBackend
 from ojuri.mcp_server.primitives.hello_world import (
     HelloWorldInput,
     hello_world,
@@ -58,6 +60,10 @@ from ojuri.mcp_server.primitives.list_evidence_artefacts import (
 from ojuri.mcp_server.primitives.scheduled_tasks import (
     GetScheduledTasksInput,
     get_scheduled_tasks,
+)
+from ojuri.mcp_server.primitives.browser_artifacts import (
+    GetBrowserArtefactsInput,
+    get_browser_artifacts,
 )
 
 logger = logging.getLogger("ojuri.mcp_server")
@@ -128,6 +134,25 @@ async def list_tools() -> list[types.Tool]:
                 "`skipped` rather than aborting. Pure-Python (stdlib XML); no subprocess."
             ),
             inputSchema=GetScheduledTasksInput.model_json_schema(),
+        ),
+        types.Tool(
+            name="get_browser_artifacts",
+            description=(
+                "Parses Chrome/Edge browser artefacts from a profile's on-disk "
+                "History SQLite database: visited URLs (with titles, visit counts, "
+                "and last-visit times) and downloads (saved file path, originating "
+                "source URL, byte counts, start/end times, completion state). "
+                "PRIMARY evidence for IP-theft and data-exfiltration cases — where "
+                "the user browsed, which cloud/webmail accounts they reached, and "
+                "what files they pulled to disk. Input is a profile 'Default' folder "
+                "path from list_evidence_artefacts (browser_profiles[].profile_path); "
+                "the browser (chrome/edge) and owning user are detected from the path. "
+                "Visits are capped at the 500 most recent; all downloads are returned. "
+                "Timestamps are converted from the Chrome WebKit epoch to ISO-8601 UTC. "
+                "A locked or corrupted database is recorded in `skipped` rather than "
+                "aborting. Pure-Python (stdlib sqlite3); no subprocess."
+            ),
+            inputSchema=GetBrowserArtefactsInput.model_json_schema(),
         ),
         types.Tool(
             name="get_prefetch_entries",
@@ -223,6 +248,16 @@ async def call_tool(name: str, arguments: dict[str, Any]) -> list[types.TextCont
         )
         return [types.TextContent(type="text", text=result.model_dump_json(indent=2))]
 
+    if name == "get_browser_artifacts":
+        payload = GetBrowserArtefactsInput(**arguments)
+        result = await get_browser_artifacts(payload)
+        get_audit_logger().record(
+            tool_name="get_browser_artifacts",
+            input_payload=payload.model_dump(),
+            output_payload=result.model_dump(),
+        )
+        return [types.TextContent(type="text", text=result.model_dump_json(indent=2))]
+
     if name == "get_prefetch_entries":
         payload = GetPrefetchEntriesInput(**arguments)
         result = await get_prefetch_entries(payload)
@@ -270,6 +305,8 @@ async def main() -> None:
     logger.info("SIFT evidence discovery backend registered.")
     set_scheduled_tasks_backend(SiftScheduledTasksBackend())
     logger.info("SIFT scheduled-tasks backend registered.")
+    set_browser_backend(SiftBrowserBackend())
+    logger.info("SIFT browser-artefacts backend registered.")
     init_audit_logger()
     logger.info("Audit logger initialised.")
     async with stdio_server() as (read_stream, write_stream):

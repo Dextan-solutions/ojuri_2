@@ -18,6 +18,7 @@ from typing import Literal
 from pydantic import BaseModel, Field, field_validator
 
 from ojuri.mcp_server.backends.base import get_evidence_backend
+from ojuri.mcp_server.primitives.browser_artifacts import BrowserProfile
 
 logger = logging.getLogger("ojuri.primitives.list_evidence_artefacts")
 
@@ -118,11 +119,18 @@ class DiscoveredEvidence(BaseModel):
             "Scheduled Task XML files, if it exists. Input to get_scheduled_tasks."
         ),
     )
+    browser_profiles: list[BrowserProfile] = Field(
+        default_factory=list,
+        description=(
+            "Chrome/Edge profile 'Default' folders found per user (each with a "
+            "History SQLite database). Input to get_browser_artifacts."
+        ),
+    )
     summary: dict[str, int] = Field(
         ...,
         description=(
             "Counts: users, system_hives, prefetch_directories, mft_files, "
-            "tasks_directories."
+            "tasks_directories, browser_profiles."
         ),
     )
 

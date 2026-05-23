@@ -28,6 +28,9 @@ if TYPE_CHECKING:
         ScheduledTask,
         SkippedTask,
     )
+    from ojuri.mcp_server.primitives.browser_artifacts import (
+        GetBrowserArtefactsOutput,
+    )
 
 
 class RegistryBackend(ABC):
@@ -312,3 +315,51 @@ def get_scheduled_tasks_backend() -> ScheduledTasksBackend:
             "Call set_scheduled_tasks_backend() at server startup."
         )
     return _active_scheduled_tasks_backend
+
+
+# ---- Browser-artefacts backend -------------------------------------------
+
+
+class BrowserBackend(ABC):
+    """Abstract Chrome/Edge artefact interface. Implementations read the
+    on-disk Chromium ``History`` SQLite database and return typed visit and
+    download records. Pure-Python stdlib ``sqlite3`` — no subprocess."""
+
+    @abstractmethod
+    async def get_browser_artifacts(
+        self, profile_path: Path
+    ) -> "GetBrowserArtefactsOutput":
+        """Parse the History database in one Chrome/Edge profile.
+
+        Args:
+            profile_path: absolute path to a Chrome/Edge profile 'Default'
+                folder, from list_evidence_artefacts discovery. The browser
+                (chrome/edge) and owning user are derived from the path.
+
+        Returns:
+            GetBrowserArtefactsOutput with visits (top 500 by last-visit),
+            downloads, and a skipped list. A database that is locked or
+            corrupted is recorded in skipped — it never aborts the result.
+
+        Raises:
+            FileNotFoundError if profile_path does not exist.
+            NotADirectoryError if profile_path is not a directory.
+        """
+        raise NotImplementedError
+
+
+_active_browser_backend: BrowserBackend | None = None
+
+
+def set_browser_backend(backend: BrowserBackend) -> None:
+    global _active_browser_backend
+    _active_browser_backend = backend
+
+
+def get_browser_backend() -> BrowserBackend:
+    if _active_browser_backend is None:
+        raise BackendError(
+            "No browser backend registered. "
+            "Call set_browser_backend() at server startup."
+        )
+    return _active_browser_backend
