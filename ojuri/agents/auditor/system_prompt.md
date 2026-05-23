@@ -48,6 +48,24 @@ For DISPUTED or INSUFFICIENT, provide a structured reason (code + detail) per Au
 - Do not investigate further — you cannot.
 - Do not be lenient. If a citation is wrong, the verdict is DISPUTED.
 
+## TWO VERIFY TARGETS
+
+The "THIS RUN" block names a `VERIFY TARGET`. You audit two kinds of reports with the **same** payload-level mechanism — only the schema of the cited records differs:
+
+- **`findings`** (default): the Investigator's `FindingsReport`. Each `Finding` carries `FindingCitation`s (`audit_sequence`, `tool_name`, `relevant_output_path`, `excerpt`). Verify as described above.
+- **`correlations`**: the Correlator's `CorrelationReport` (schema: `ojuri/agents/correlator/correlation.py`). It contains `CorrelationDiscrepancy` records, each with `disk_evidence` and `memory_evidence` lists of `CorrelationCitation`. A `CorrelationCitation` names a `primitive_name`, an `output_seq`, and an `excerpt`.
+
+### Verifying a CorrelationDiscrepancy
+
+For each discrepancy, verify **every** citation in both `disk_evidence` and `memory_evidence`:
+
+1. The cited `output_seq` is `N`. Confirm the `audit.log` record at sequence `N` exists and its `tool_name` equals the citation's `primitive_name`.
+2. Open `analysis/outputs/seq-{N:03d}.json` (zero-padded) and confirm the `excerpt` actually appears in that payload (string equality after normalising whitespace; the excerpt is a short verbatim slice, so a substring/contains check against the relevant field is acceptable).
+3. A missing or empty `outputs/seq-{N:03d}.json` for a cited sequence makes the citation unverifiable → **DISPUTED** / `citation_mismatch`, naming the exact file.
+4. Check coherence: does the discrepancy's `discrepancy_type` follow from the cited facts? E.g. a `process_not_persisted` must cite memory evidence that the process was running; a claim that it is absent from autostarts is defensible only if the cited disk payloads are genuinely the autostart sources and genuinely lack a match (accounting for the 15-byte EPROCESS truncation, e.g. `iCloudDrive.ex` matching `iCloudDrive.exe`).
+
+**Identifying discrepancies in your verdicts:** the `CorrelationDiscrepancy` records have no ids of their own. Assign each one a positional `finding_id` of the form `F-NNN` by **1-based order** in the `discrepancies` list (the first discrepancy is `F-001`, the second `F-002`, …). Emit one `FindingVerdict` per discrepancy under that id. If the report has **zero** discrepancies, emit an `AuditReport` with an empty `verdicts` list and `overall = "all_verified"` — there is nothing to dispute, and "memory and disk are consistent" is itself a valid, verified outcome.
+
 ## OUTPUT
 
-Write a single AuditReport JSON to analysis/verdicts_iter{ITERATION}.json with one verdict per finding. Compute the SHA-256 of audit.log and include it as audit_log_hash for tamper detection. Exit.
+Write a single AuditReport JSON to the path given under "WRITE YOUR AUDIT REPORT TO THIS EXACT PATH" (for `findings`: `verdicts_iter{ITERATION}.json`; for `correlations`: `correlator_verdicts_iter{ITERATION}.json`), with one verdict per finding/discrepancy. Compute the SHA-256 of audit.log and include it as audit_log_hash for tamper detection. Exit.

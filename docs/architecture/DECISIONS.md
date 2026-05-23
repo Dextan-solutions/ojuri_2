@@ -635,3 +635,68 @@ ojuri/mcp_server/backends/sift/memory_pslist.py;
 ojuri/mcp_server/backends/base.py (MemoryBackend ABC);
 ojuri/mcp_server/server.py; ojuri/agents/loop.py
 (`--memory-image`); ojuri/agents/investigator/system_prompt.md.
+
+---
+
+## 2026-05-23 — Correlator: a separate, tool-less third agent that the Auditor re-verifies
+
+**Context:** `get_memory_pslist` (same-day, prior entry) gave the Investigator
+*runtime* evidence alongside the disk-persistence primitives. The Find Evil!
+starter idea calls for "an agent that cross-references findings between the two
+sources and flags discrepancies." A live process configured nowhere on disk
+(no Run key, no scheduled task) — e.g. Rocba's `iCloudDrive.ex` under
+explorer.exe — is exactly the cross-source signal a single-source primitive
+cannot surface.
+
+**Decision:** Implement the Correlator as a **dedicated third agent**
+(`ojuri/agents/correlator/`), not a phase of the Investigator. It runs *after*
+the Auditor verifies findings, and **only** when `--memory-image` was provided
+and at least one finding was `VERIFIED`. It emits a typed `CorrelationReport` of
+`CorrelationDiscrepancy` records (`process_not_persisted` HIGH,
+`persisted_not_running` MEDIUM, `timing_mismatch` LOW/MED,
+`name_mismatch_resolved` INFO). Zero discrepancies is a valid report.
+
+**Decision — deny it MCP tools.** The Correlator is launched exactly like the
+Auditor: `claude -p --strict-mcp-config --allowedTools Read,Write` from an empty
+cwd. It has **zero tool access by construction** and consumes only
+*already-audited* facts (the `VERIFIED` findings + the `outputs/` payloads),
+inheriting the audit chain's defensibility without being able to fabricate new
+raw evidence. Every discrepancy cites its sources by `primitive_name` +
+`output_seq`, exactly like a `FindingCitation`.
+
+**Decision — the Auditor verifies the Correlator too.** Because a
+`CorrelationReport` makes new claims, the Auditor runs a **second pass** over it,
+verifying each `CorrelationCitation`'s excerpt against `outputs/seq-{N:03d}.json`
+with the identical payload-level mechanism used for findings. Discrepancies are
+assigned positional `F-NNN` ids so the existing `AuditReport`/`FindingVerdict`
+schema is reused unchanged; output is `correlator_verdicts_iterN.json`. The
+final exit code reflects both finding and correlation verdicts.
+
+**Alternatives:** (a) Fold correlation into the Investigator as a final
+reasoning step (rejected — it would let an LLM mix fresh tool calls with
+cross-source reasoning, blurring the "tool-less reasoner over audited facts"
+boundary that makes the conclusion defensible; and it would not be independently
+audited). (b) Give the Correlator read-only MCP access to re-pull memory
+(rejected — duplicates the Investigator's job, breaks the "consume only audited
+facts" invariant, and introduces un-audited tool calls). (c) A new verdict
+schema for correlations (rejected — positional `F-NNN` reuse is simpler and the
+Auditor logic is unchanged).
+
+**Rationale:** Separation of duties end-to-end. The Investigator gathers, the
+Auditor verifies, the Correlator reasons across — and is *itself* verified. This
+satisfies the Find Evil! starter idea ("cross-references findings between the two
+sources and flags discrepancies") while keeping the whole chain audit-grounded:
+no agent both fetches evidence and adjudicates its own cross-source conclusions.
+
+**Caveat — EPROCESS truncation (carried from the pslist entry).** The Correlator
+matches the 15-byte-truncated memory name (`iCloudDrive.ex`) to on-disk
+basenames that *start with* it (`iCloudDrive.exe`), and surfaces a successful
+truncation-resolved match as `name_mismatch_resolved` so analysts trust the
+correlation.
+
+**Related:** ARCHITECTURE.md §8, §8.1, §12; ojuri/agents/correlator/correlation.py;
+ojuri/agents/correlator/system_prompt.md; ojuri/agents/loop.py
+(`run_correlator`, `run_correlation_phase`, `correlation_verified`, exit code 7);
+ojuri/agents/auditor/system_prompt.md (two verify targets);
+tests/unit/test_correlator.py; tests/unit/test_loop_correlator.py;
+tests/integration/test_correlator_e2e.py.

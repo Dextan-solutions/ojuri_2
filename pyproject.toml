@@ -19,3 +19,8 @@ Repository = "https://github.com/Dextan-solutions/ojuri"
 
 [tool.setuptools.packages.find]
 include = ["ojuri*"]
+
+[tool.pytest.ini_options]
+markers = [
+    "slow: end-to-end tests that launch real Claude Code agents (minutes-long).",
+]

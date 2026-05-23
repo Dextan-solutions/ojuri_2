@@ -164,6 +164,14 @@ Pinned in [`requirements.txt`](./requirements.txt):
 package (hence `--system-site-packages`); on other platforms it is installed per
 the OS sections above.
 
+The reasoning layer is built from three Claude Code agents — the **Investigator**
+(calls the MCP primitives), the **Auditor** (verifies citations against the audit
+log), and the **Correlator** (cross-references the verified memory ↔ disk facts
+and flags discrepancies, then re-audited by the Auditor; runs only when a memory
+image is supplied — see ARCHITECTURE.md §8.1). All three run as `claude -p`
+subprocesses and add **no new Python dependencies**: the Correlator is pure
+text reasoning over already-audited JSON (`pydantic` models only).
+
 ---
 
 ## System requirements

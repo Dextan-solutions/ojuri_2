@@ -35,13 +35,25 @@ The orchestrator no longer accepts per-artefact paths. The Investigator
 discovers them itself by calling list_evidence_artefacts(evidence_root) as
 its mandatory first MCP call.
 
+When --memory-image is provided, a third agent — the Correlator — runs after
+the Auditor verifies the findings, but only if at least one finding was
+VERIFIED. The Correlator has NO MCP tools (like the Auditor: --strict-mcp-config,
+--allowedTools Read,Write). It reads the verified findings + the per-call
+outputs/ payloads and emits a CorrelationReport of cross-source
+(memory↔disk) discrepancies. The Auditor then runs a SECOND time to verify the
+Correlator's citations the same way it verifies finding citations. With no
+memory image the loop is the unchanged two-agent (Investigator + Auditor) loop.
+
 Exit codes:
-    0  success           all verdicts VERIFIED in the final iteration
-    2  inconclusive       max iterations reached with DISPUTED/INSUFFICIENT
+    0  success           all finding verdicts (and, if run, all correlation
+                         verdicts) VERIFIED in the final iteration
+    2  inconclusive       max iterations reached with DISPUTED/INSUFFICIENT,
+                         or the Correlator's discrepancies failed verification
     3  audit log invalid  pre-flight chain verifier failed
     4  investigator timeout
     5  auditor timeout
     6  configuration error (e.g. unparseable agent output / missing server)
+    7  correlator timeout
 """
 
 from __future__ import annotations
@@ -58,6 +70,10 @@ from pathlib import Path
 from typing import Any
 
 from ojuri.agents.auditor_verdict import AuditReport, read_audit_report
+from ojuri.agents.correlator.correlation import (
+    CorrelationReport,
+    read_correlation_report,
+)
 from ojuri.agents.finding import (
     FindingsReport,
     read_findings_report,
@@ -68,12 +84,16 @@ MAX_ITERATIONS_HARD_CAP = 10
 DEFAULT_MAX_ITERATIONS = 3
 INVESTIGATOR_TIMEOUT_SEC = 1800  # 30 min
 AUDITOR_TIMEOUT_SEC = 600  # 10 min
+CORRELATOR_TIMEOUT_SEC = 600  # 10 min — correlation is text reasoning, not heavy
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 INVESTIGATOR_TEMPLATE = (
     REPO_ROOT / "ojuri" / "agents" / "investigator" / "system_prompt.md"
 )
 AUDITOR_TEMPLATE = REPO_ROOT / "ojuri" / "agents" / "auditor" / "system_prompt.md"
+CORRELATOR_TEMPLATE = (
+    REPO_ROOT / "ojuri" / "agents" / "correlator" / "system_prompt.md"
+)
 VERIFY_CHAIN = REPO_ROOT / "scripts" / "verify_chain.py"
 
 # Exit codes (also documented in the module docstring).
@@ -83,6 +103,7 @@ EXIT_AUDIT_INVALID = 3
 EXIT_INVESTIGATOR_TIMEOUT = 4
 EXIT_AUDITOR_TIMEOUT = 5
 EXIT_CONFIG_ERROR = 6
+EXIT_CORRELATOR_TIMEOUT = 7
 
 
 class AgentError(Exception):
@@ -305,8 +326,46 @@ async def build_auditor_prompt(
     audit_log_path: Path,
     findings_path: Path,
     verdicts_out_path: Path,
+    target_kind: str = "findings",
 ) -> str:
-    """Load the Auditor template and append the concrete file paths."""
+    """Load the Auditor template and append the concrete file paths.
+
+    `target_kind` selects what is being audited: "findings" (the Investigator's
+    FindingsReport, the default) or "correlations" (the Correlator's
+    CorrelationReport, on the Auditor's second pass). Both are verified by the
+    same payload-level citation mechanism; only the input file and schema differ.
+    """
+    template = Path(template_path).read_text(encoding="utf-8")
+    body = template.replace("{ITERATION}", str(iteration))
+    if target_kind == "correlations":
+        target_line = f"CORRELATOR REPORT (read, verify CorrelationDiscrepancy citations): {findings_path}"
+    else:
+        target_line = f"INVESTIGATOR FINDINGS (read): {findings_path}"
+    addendum = [
+        "",
+        "---",
+        "## THIS RUN",
+        "",
+        f"VERIFY TARGET: {target_kind}",
+        f"AUDIT LOG (read): {audit_log_path}",
+        target_line,
+        f"WRITE YOUR AUDIT REPORT TO THIS EXACT PATH: {verdicts_out_path}",
+    ]
+    return body + "\n".join(addendum) + "\n"
+
+
+async def build_correlator_prompt(
+    template_path: Path,
+    iteration: int,
+    case_question: str,
+    memory_image_path: str,
+    evidence_root: str,
+    audit_log_path: Path,
+    findings_path: Path,
+    verdicts_path: Path,
+    correlations_out_path: Path,
+) -> str:
+    """Load the Correlator template and append the concrete run paths."""
     template = Path(template_path).read_text(encoding="utf-8")
     body = template.replace("{ITERATION}", str(iteration))
     addendum = [
@@ -314,9 +373,14 @@ async def build_auditor_prompt(
         "---",
         "## THIS RUN",
         "",
+        f"CASE QUESTION: {case_question}",
+        f"CORRELATOR ITERATION: {iteration}",
+        f"MEMORY IMAGE PATH: {memory_image_path}",
+        f"EVIDENCE ROOT: {evidence_root}",
         f"AUDIT LOG (read): {audit_log_path}",
-        f"INVESTIGATOR FINDINGS (read): {findings_path}",
-        f"WRITE YOUR AUDIT REPORT TO THIS EXACT PATH: {verdicts_out_path}",
+        f"INVESTIGATOR FINDINGS (read, use VERIFIED only): {findings_path}",
+        f"AUDITOR VERDICTS (read, to select VERIFIED findings): {verdicts_path}",
+        f"WRITE YOUR CORRELATION REPORT TO THIS EXACT PATH: {correlations_out_path}",
     ]
     return body + "\n".join(addendum) + "\n"
 
@@ -443,18 +507,28 @@ async def run_investigator(prompt: str, output_dir: Path, iteration: int) -> Pat
 
 
 async def run_auditor(
-    prompt: str, output_dir: Path, iteration: int, audit_log_path: Path
+    prompt: str,
+    output_dir: Path,
+    iteration: int,
+    audit_log_path: Path,
+    verdicts_filename: str | None = None,
 ) -> Path:
     """Run the Auditor from an EMPTY dir with NO .mcp.json (no MCP tools).
 
     --strict-mcp-config plus an empty cwd means zero MCP servers are loaded
     regardless of any discoverable configuration: architectural enforcement
     of the Auditor's no-tool-access constraint.
+
+    `verdicts_filename` overrides the default output name. The default verifies
+    the Investigator's findings (`verdicts_iterN.json`); the second pass over the
+    Correlator's output passes `correlator_verdicts_iterN.json`.
     """
     output_dir = Path(output_dir)
-    verdicts_path = output_dir / f"verdicts_iter{iteration}.json"
+    if verdicts_filename is None:
+        verdicts_filename = f"verdicts_iter{iteration}.json"
+    verdicts_path = output_dir / verdicts_filename
 
-    sandbox = Path(f"/tmp/ojuri_auditor_{os.getpid()}_{iteration}")
+    sandbox = Path(f"/tmp/ojuri_auditor_{os.getpid()}_{iteration}_{verdicts_path.stem}")
     sandbox.mkdir(parents=True, exist_ok=True)
 
     env = dict(os.environ)
@@ -507,6 +581,67 @@ async def run_auditor(
     return verdicts_path
 
 
+async def run_correlator(
+    prompt: str, output_dir: Path, iteration: int, audit_log_path: Path
+) -> Path:
+    """Run the Correlator from an EMPTY dir with NO MCP tools.
+
+    Like the Auditor, the Correlator runs with --strict-mcp-config and only
+    Read/Write in --allowedTools: it has zero tool access by construction. Its
+    inputs are the verified findings, the verdicts, the audit log, and the
+    per-call payloads under outputs/; its output is correlations_iterN.json.
+    """
+    output_dir = Path(output_dir)
+    correlations_path = output_dir / f"correlations_iter{iteration}.json"
+
+    sandbox = Path(f"/tmp/ojuri_correlator_{os.getpid()}_{iteration}")
+    sandbox.mkdir(parents=True, exist_ok=True)
+
+    env = dict(os.environ)
+    cmd = [
+        "claude",
+        "-p",
+        prompt,
+        "--output-format",
+        "json",
+        # The Correlator consumes only already-audited findings; it needs no MCP
+        # tools, only Read (findings/verdicts/audit log/outputs) and Write
+        # (correlations_iterN.json). --strict-mcp-config loads zero MCP servers.
+        "--allowedTools",
+        "Read",
+        "Write",
+        "--strict-mcp-config",
+        "--add-dir",
+        str(Path(audit_log_path).parent),
+        "--add-dir",
+        str(output_dir),
+        "--add-dir",
+        str(Path(audit_log_path).parent / "outputs"),
+    ]
+    stdout = await _run_claude(
+        cmd,
+        cwd=sandbox,
+        env=env,
+        timeout=CORRELATOR_TIMEOUT_SEC,
+        timeout_code=EXIT_CORRELATOR_TIMEOUT,
+        label="correlator",
+    )
+
+    if correlations_path.exists():
+        return correlations_path
+
+    extracted = _extract_report_json(stdout)
+    if extracted is None:
+        raise AgentError(
+            EXIT_CONFIG_ERROR,
+            f"correlator produced no correlations file and no parseable JSON "
+            f"on stdout (iteration {iteration})",
+        )
+    correlations_path.parent.mkdir(parents=True, exist_ok=True)
+    correlations_path.write_text(extracted, encoding="utf-8")
+    return correlations_path
+
+
 # --------------------------------------------------------------------------- #
 # Termination & final report
 # --------------------------------------------------------------------------- #
@@ -522,6 +657,17 @@ def decide_termination(
     if iteration >= max_iterations:
         return True, "inconclusive"
     return False, "continue"
+
+
+def correlation_verified(verdicts: AuditReport) -> bool:
+    """Whether the Auditor's second pass cleared the Correlator's output.
+
+    Zero verdicts means the Correlator reported zero discrepancies — a VALID
+    outcome ("memory and disk are consistent"), so there is nothing to dispute
+    and the correlation is considered verified. Otherwise every discrepancy
+    verdict must be VERIFIED.
+    """
+    return all(v.verdict == "VERIFIED" for v in verdicts.verdicts)
 
 
 def write_final_report(
@@ -546,6 +692,63 @@ def write_final_report(
         encoding="utf-8",
     )
     return final_path
+
+
+async def run_correlation_phase(
+    output_dir: Path,
+    iteration: int,
+    audit_log_path: Path,
+    case_question: str,
+    memory_image_path: str,
+    evidence_root: str,
+    findings_path: Path,
+    verdicts_path: Path,
+) -> tuple[CorrelationReport, AuditReport]:
+    """The third agent + the Auditor's second pass.
+
+    Spawns the Correlator over the verified findings, then re-runs the Auditor
+    against the Correlator's CorrelationReport to verify its citations the same
+    way it verifies finding citations. Returns the parsed
+    (CorrelationReport, correlator AuditReport).
+    """
+    corr_prompt = await build_correlator_prompt(
+        CORRELATOR_TEMPLATE,
+        iteration,
+        case_question,
+        memory_image_path,
+        evidence_root,
+        audit_log_path,
+        findings_path,
+        verdicts_path,
+        output_dir / f"correlations_iter{iteration}.json",
+    )
+    correlations_path = await run_correlator(
+        corr_prompt, output_dir, iteration, audit_log_path
+    )
+    correlation: CorrelationReport = read_correlation_report(correlations_path)
+    print(
+        f"[loop] correlator produced {correlation.total_discrepancies} "
+        f"discrepancy(ies)."
+    )
+
+    # Auditor's SECOND pass — verify the Correlator's citations.
+    corr_aud_prompt = await build_auditor_prompt(
+        AUDITOR_TEMPLATE,
+        iteration,
+        audit_log_path,
+        correlations_path,
+        output_dir / f"correlator_verdicts_iter{iteration}.json",
+        target_kind="correlations",
+    )
+    corr_verdicts_path = await run_auditor(
+        corr_aud_prompt,
+        output_dir,
+        iteration,
+        audit_log_path,
+        verdicts_filename=f"correlator_verdicts_iter{iteration}.json",
+    )
+    corr_verdicts: AuditReport = read_audit_report(corr_verdicts_path)
+    return correlation, corr_verdicts
 
 
 # --------------------------------------------------------------------------- #
@@ -579,9 +782,13 @@ async def main() -> int:
         print(f"[loop] {len(tool_list)} MCP tool(s) available to Investigator.")
 
         last_findings_path: Path | None = None
+        last_verdicts: AuditReport | None = None
+        last_iteration = 0
+        last_verified_count = 0
         reason = "inconclusive"
 
         for iteration in range(1, args.max_iterations + 1):
+            last_iteration = iteration
             print(f"\n[loop] ===== iteration {iteration}/{args.max_iterations} =====")
             findings_out = output_dir / f"findings_iter{iteration}.json"
             prior_findings = (
@@ -631,6 +838,7 @@ async def main() -> int:
                 aud_prompt, output_dir, iteration, audit_log_path
             )
             verdicts: AuditReport = read_audit_report(verdicts_path)
+            last_verdicts = verdicts
 
             should_terminate, reason = decide_termination(
                 verdicts, iteration, args.max_iterations
@@ -638,6 +846,7 @@ async def main() -> int:
             verified = sum(
                 1 for v in verdicts.verdicts if v.verdict == "VERIFIED"
             )
+            last_verified_count = verified
             print(
                 f"[loop] iteration {iteration}: {verified}/"
                 f"{len(verdicts.verdicts)} VERIFIED -> {reason}"
@@ -649,11 +858,52 @@ async def main() -> int:
             print("[loop] No findings were produced at all.")
             return EXIT_CONFIG_ERROR
 
-        status = "success" if reason == "success" else "inconclusive"
+        # ---------------------------------------------------------------- #
+        # Third agent: the Correlator (only when a memory image was given).
+        # It runs AFTER the Auditor verifies findings and ONLY if at least
+        # one finding was VERIFIED (correlating disputed noise is pointless).
+        # The Auditor then runs a SECOND time over the Correlator's output.
+        # ---------------------------------------------------------------- #
+        correlation_ok = True  # vacuously true when the Correlator does not run
+        if (
+            args.memory_image is not None
+            and last_verdicts is not None
+            and last_verified_count > 0
+        ):
+            print(
+                f"\n[loop] ===== correlation phase (iteration {last_iteration}) ====="
+            )
+            correlation, corr_verdicts = await run_correlation_phase(
+                output_dir,
+                last_iteration,
+                audit_log_path,
+                args.question,
+                args.memory_image,
+                args.evidence_root,
+                last_findings_path,
+                output_dir / f"verdicts_iter{last_iteration}.json",
+            )
+            correlation_ok = correlation_verified(corr_verdicts)
+            corr_verified = sum(
+                1 for v in corr_verdicts.verdicts if v.verdict == "VERIFIED"
+            )
+            print(
+                f"[loop] correlation verdicts: {corr_verified}/"
+                f"{len(corr_verdicts.verdicts)} VERIFIED -> "
+                f"{'ok' if correlation_ok else 'disputed'}"
+            )
+        elif args.memory_image is not None:
+            print(
+                "[loop] correlator skipped: no VERIFIED findings to correlate."
+            )
+
+        # Final status reflects BOTH finding verdicts AND correlation verdicts.
+        success = reason == "success" and correlation_ok
+        status = "success" if success else "inconclusive"
         final_path = write_final_report(output_dir, last_findings_path, status)
         print(f"\n[loop] final report: {final_path} (status={status})")
 
-        return EXIT_SUCCESS if reason == "success" else EXIT_INCONCLUSIVE
+        return EXIT_SUCCESS if success else EXIT_INCONCLUSIVE
 
     except AgentError as e:
         print(f"[loop] FATAL: {e}", file=sys.stderr)

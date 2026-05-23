@@ -825,9 +825,18 @@ No single level is trusted alone; spoliation must defeat all four.
 Fully specified in [docs/design/agents.md](../design/agents.md); **not
 duplicated here.** Summary of the selected design:
 
+The reasoning layer is **two agents by default and three when a memory image is
+supplied**: an **Investigator** (calls MCP primitives), an **Auditor** (verifies
+citations against the audit log, with zero tool access), and — when
+`--memory-image` is given and findings verified — a **Correlator** (cross-
+references the verified memory ↔ disk facts and emits a `CorrelationReport`,
+itself re-verified by a second Auditor pass). See §8.1 for the Correlator.
+
 - **Option 4 (Hybrid topology):** an **Investigator** running in the main
   Claude Code session (working dir = repo root, `.mcp.json` present, MCP tools
-  available) and an **Auditor** launched as an isolated subprocess.
+  available) and an **Auditor** launched as an isolated subprocess. The
+  **Correlator** (§8.1) is launched the same isolated, no-MCP-tool way as the
+  Auditor.
 - **Pattern B (Auditor reads the audit log only):** the Auditor is started in
   an empty working directory with `--strict-mcp-config` and no `--mcp-config`,
   so it has **zero** MCP tools by construction. It reads `audit.log`, the
@@ -879,27 +888,56 @@ process *live in memory* but *configured nowhere on disk* (no HKLM/HKCU Run
 key, no scheduled task it can be matched to) is a signal of a non-standard
 persistence vector or a transient/injected payload.
 
-For autonomous discrepancy detection, **the next commit adds a Correlator
-agent** that runs *after* the Auditor has verified the Investigator's findings.
-Its job is purely cross-source: it compares the verified memory-process facts
-against the verified disk-persistence facts and emits a separate
-**`CorrelationReport`** containing typed **`CorrelationDiscrepancy`** records
-(e.g. "process X live in memory, parent explorer.exe, but absent from all
-autostart sources"). Because it consumes only *already-audited* findings, it
-inherits the audit chain's defensibility without needing tool access of its
-own.
+For autonomous discrepancy detection, **the Correlator agent is now
+implemented** (`ojuri/agents/correlator/`). It is the dedicated third agent and
+runs *after* the Auditor has verified the Investigator's findings. Its job is
+purely cross-source: it compares the verified memory-process facts against the
+verified disk-persistence facts and emits a separate **`CorrelationReport`**
+(`ojuri/agents/correlator/correlation.py`) containing typed
+**`CorrelationDiscrepancy`** records of four kinds —
+`process_not_persisted` (HIGH; a live process matching no autostart, the
+smoking gun), `persisted_not_running` (MEDIUM; a configured autostart absent
+from the pslist), `timing_mismatch` (LOW/MEDIUM), and `name_mismatch_resolved`
+(INFORMATIONAL; surfaced when a match succeeded only after truncation
+accounting). Zero discrepancies is itself a valid report ("memory and disk are
+consistent within the bounds of available primitives").
 
-This is the topology shift: the **two-agent (Investigator + Auditor)** loop
+**How it runs.** The Correlator is launched as an isolated subprocess
+(`run_correlator` in `loop.py`) exactly like the Auditor: `claude -p
+--strict-mcp-config --allowedTools Read,Write` from an empty working directory.
+It therefore has **zero MCP tools** by construction — it consumes only
+*already-audited* findings, so it inherits the audit chain's defensibility
+without any tool access of its own. Its inputs are the verified
+`findings_iterN.json` (it cross-references `verdicts_iterN.json` and uses
+`VERIFIED` findings only), the `audit.log`, and the per-call payloads under
+`outputs/`. Its output is `correlations_iterN.json`.
+
+**The Auditor's second pass.** Because the `CorrelationReport` makes new claims,
+it must itself be auditable: each `CorrelationCitation` names a `primitive_name`
+and an `output_seq`, and the **Auditor runs a second time** over the
+Correlator's output, verifying every disk- and memory-side citation against
+`outputs/seq-{N:03d}.json` with the same payload-level mechanism it uses for
+findings. Discrepancies are assigned positional `F-NNN` ids (1-based) so the
+existing `AuditReport`/`FindingVerdict` schema is reused unchanged. This pass
+writes `correlator_verdicts_iterN.json`.
+
+**Orchestrator branch logic.** The two-agent (Investigator + Auditor) loop
 becomes **three-agent (+ Correlator)** *when, and only when, a memory image is
-provided* (the optional `--memory-image` flag). With no memory image the loop is
-unchanged. The name-truncation caveat from §5.2.9 (`iCloudDrive.exe` →
-`iCloudDrive.ex`) is a correlation concern the Correlator must handle when
-matching truncated memory names to full on-disk paths.
+provided* (the optional `--memory-image` flag) **and** at least one finding was
+`VERIFIED` (correlating disputed noise is pointless). With no memory image, or
+with no verified findings, the loop is unchanged. The final exit code reflects
+**both** the finding verdicts and the correlation verdicts: a run is `success`
+only if findings verified *and* the Correlator's citations also verified (a
+zero-discrepancy report is vacuously verified). The name-truncation caveat from
+§5.2.9 (`iCloudDrive.exe` → `iCloudDrive.ex`) is handled in the Correlator's
+system prompt: a memory name matches an on-disk basename that *starts with* the
+truncated name.
 
 The orchestrator (`ojuri/agents/loop.py`) is deterministic Python: it owns
-iteration, timeouts (Investigator 1800 s, Auditor 600 s), pre-flight chain
-verification, and exit codes (`0` success · `2` inconclusive · `3` audit
-invalid · `4/5` timeouts · `6` config error).
+iteration, timeouts (Investigator 1800 s, Auditor 600 s, Correlator 600 s),
+pre-flight chain verification, the two-/three-agent branch, and exit codes
+(`0` success · `2` inconclusive · `3` audit invalid · `4/5` timeouts · `6`
+config error · `7` correlator timeout).
 
 ---
 
@@ -976,9 +1014,11 @@ Detailed roadmap may move to `ROADMAP.md` if it grows; summary here:
   reusing the same Strategy-A/`SiftMemoryBackend` pattern — `get_memory_netscan`
   (network artefacts), `get_memory_malfind` (injected/unbacked executable
   regions), `get_memory_pstree`/`get_memory_cmdline`, `get_memory_dlllist`. The
-  **immediate next commit is the Correlator agent** (§8.1): autonomous
-  memory ↔ disk discrepancy detection running after the Auditor, emitting a
-  typed `CorrelationReport`.
+  **Correlator agent is now built** (§8.1): autonomous memory ↔ disk
+  discrepancy detection running after the Auditor, emitting a typed
+  `CorrelationReport` that the Auditor re-verifies. Future correlation types
+  (services, WMI subscriptions) slot into the same `CorrelationDiscrepancy`
+  taxonomy.
 - **Live endpoint:** a backend that connects to a live triage agent rather than
   a mounted image, behind the same primitive contract.
 - **Persistent learning loop:** feeding audited, verified findings back as
