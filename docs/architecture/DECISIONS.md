@@ -524,3 +524,46 @@ ojuri/mcp_server/server.py (tool entry + dispatch + registration);
 ojuri/agents/loop.py (--allowedTools);
 ojuri/agents/investigator/system_prompt.md (persistence guidance);
 tests/unit/test_scheduled_tasks.py; tests/integration/test_scheduled_tasks.py.
+
+---
+
+## 2026-05-22 — Browser-artefacts primitive (`get_browser_artifacts`), Strategy F
+
+**Context:** The MVP's seven primitives covered persistence, execution,
+prefetch, MFT, scheduled tasks, and discovery — but no coverage of browser
+activity. Browser history/downloads are critical evidence for IP-theft and
+data-exfiltration investigations (the Rocba demo case): where did the user
+browse, what files did they download, what cloud services did they access?
+**Decision:** Add `get_browser_artifacts(profile_path)` as the 8th implemented
+primitive. Parse the `History` database (SQLite) with the Python stdlib
+`sqlite3` module — no subprocess, no external tool. Extract the `urls` (visits)
+and `downloads` tables. Copy the DB to `/tmp` before opening to avoid WAL-mode
+lock contention; the source is read-only mounted anyway so this is forensically
+safe (and the copy lives only for the call duration).
+**Alternatives considered:**
+- `sqlite3` command-line subprocess — rejected: stdlib `sqlite3` is cleaner, no
+  subprocess overhead, typed result rows.
+- Direct read of the original DB without copy — rejected: WAL-mode DBs created
+  by running browsers can have inconsistent lock state even on cold evidence;
+  copy-then-open is the standard forensic SQLite practice.
+- Pyscca-style C extension — rejected: stdlib `sqlite3` already exists and
+  handles everything we need.
+**New backend strategy:** Strategy F (pure-Python SQLite). Distinct from
+Strategy B (pyscca/C extension) because `sqlite3` is stdlib with no compiled
+binding dependency. Distinct from D/E because the data source is a database, not
+files or XML.
+**Discovery gap closed:** `list_evidence_artefacts` now returns
+`browser_profiles: list[BrowserProfile]` with one entry per Chrome/Edge profile
+detected.
+**Same allowedTools bug avoided:** `mcp__ojuri__get_browser_artifacts` added to
+`run_investigator()`'s `--allowedTools` at creation time.
+**Empirical evidence (`rocba_test` `fredr` Edge profile):** real downloads
+recovered including `WorkingFiles.zip` from a SharePoint endpoint (likely staged
+data), a Dropbox installer downloaded twice (later uninstalled per UserAssist
+Nov 14 evidence — install-use-uninstall arc), plus Teams/Zoom/Firefox/Windows
+installers.
+**Related:** ARCHITECTURE.md §5.1, §5.2.4 (discovery extension), §5.2.8, §5.3
+(Strategy F); ojuri/mcp_server/primitives/browser_artifacts.py;
+ojuri/mcp_server/backends/sift/browser_artifacts.py;
+ojuri/mcp_server/backends/base.py (BrowserBackend ABC);
+ojuri/mcp_server/server.py; ojuri/agents/loop.py.

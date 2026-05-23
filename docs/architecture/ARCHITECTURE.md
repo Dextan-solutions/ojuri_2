@@ -2,7 +2,7 @@
 
 > **Version:** v0.1 (markdown source — generated `.docx` versioning tracked separately under `docs/architecture/`)
 > **Status:** Living document — Week 3 in progress
-> **Last updated:** 2026-05-22
+> **Last updated:** 2026-05-23
 > **See also:** [DECISIONS.md](./DECISIONS.md) · [SOURCE_PROMPT.md](./SOURCE_PROMPT.md) · [Agent design](../design/agents.md)
 
 ---
@@ -182,12 +182,12 @@ do anything the code below the boundary did not verify and record.
 
 ## 5. Capability Layer: Forensic Primitives
 
-### 5.1 Catalogue (29 analytical designed + 1 discovery, 7 implemented in MVP)
+### 5.1 Catalogue (29 analytical designed + 1 discovery, 8 implemented in MVP)
 
 A *primitive* answers one forensic question with a typed result. The full
 design catalogue is 29 analytical primitives plus 1 discovery primitive
 (`list_evidence_artefacts`, the mandatory first call that locates artefacts
-for the rest); 7 are implemented end-to-end. Status legend:
+for the rest); 8 are implemented end-to-end. Status legend:
 **✓ implemented** · **○ designed, not yet built**.
 
 | # | Primitive | Question it answers | Status |
@@ -206,7 +206,7 @@ for the rest); 7 are implemented end-to-end. Status legend:
 | 10 | `get_jumplists` | What files/apps via Jump Lists? | ○ |
 | 11 | `get_lnk_files` | What LNK shortcuts and their targets? | ○ |
 | 12 | `get_recent_docs` | What recent documents (RecentDocs)? | ○ |
-| 13 | `get_browser_history` | What URLs were visited? | ○ |
+| 13 | `get_browser_artifacts` | What URLs were visited, what was downloaded? | ✓ |
 | 14 | `get_event_logs` | What security/system events (EVTX)? | ○ |
 | 15 | `get_logon_sessions` | What interactive/network logons (4624/4625)? | ○ |
 | 16 | `get_usb_devices` | What removable devices were attached? | ○ |
@@ -224,10 +224,10 @@ for the rest); 7 are implemented end-to-end. Status legend:
 | 28 | `get_memory_netscan` | What network artefacts in a memory image? | ○ |
 
 The naming, typed-I/O, validation, and audit pattern is identical for all of
-them; the seven implemented ones prove the pattern across five backend
+them; the eight implemented ones prove the pattern across six backend
 strategies (§5.3) — `get_user_autostarts` and `get_userassist` both reuse
 Strategy A, demonstrating that additional primitives slot into an existing
-strategy with no boundary change. The remaining 23 analytical primitives are
+strategy with no boundary change. The remaining 22 analytical primitives are
 roadmap (§12), not architectural unknowns.
 
 ### 5.2 Implemented primitives (full spec)
@@ -410,8 +410,13 @@ roadmap (§12), not architectural unknowns.
   - `mft_files: list[str]` — the top-level `$MFT` iff present.
   - `tasks_directories: list[str]` — the `Windows/System32/Tasks` directory
     iff it exists and is non-empty (input to `get_scheduled_tasks`, §5.2.7).
+  - `browser_profiles: list[BrowserProfile]` — each
+    `{browser, username, profile_path}`; one entry per Chrome/Edge profile
+    detected per user (the directory holding the `History` SQLite database),
+    input to `get_browser_artifacts` (§5.2.8).
   - `summary: dict[str, int]` — counts (`users`, `system_hives`,
-    `prefetch_directories`, `mft_files`, `tasks_directories`).
+    `prefetch_directories`, `mft_files`, `tasks_directories`,
+    `browser_profiles`).
 - **Backend:** SIFT — a **pure-Python, read-only `os`/`pathlib` filesystem
   walk. No subprocess, no external tool.** Tolerant of partial results: a
   per-artefact `OSError` (EINVAL/EACCES on WOF reparse points and protected
@@ -460,12 +465,60 @@ roadmap (§12), not architectural unknowns.
   0 skipped** from the real `…/System32/Tasks` tree (>100 default Windows
   tasks), with deterministic name ordering and well-formed records.
 
-### 5.3 Design pattern — five backend strategies
+#### 5.2.8 `get_browser_artifacts`
+
+- **Source:** `ojuri/mcp_server/primitives/browser_artifacts.py`
+- **Role:** Chrome/Edge browser-artefact extraction — visited URLs, downloads,
+  and bookmarks. **Critical evidence for data-exfiltration investigations:**
+  where the user browsed, what files they downloaded, which cloud services they
+  reached. The MVP run surfaced `fredr`'s SharePoint ZIP download
+  (`WorkingFiles.zip` — likely staged data), a Dropbox installer downloaded
+  twice, a Firefox installer (a non-corporate browser), and a Zoom meeting link
+  from real `rocba_test` evidence.
+- **Input (`GetBrowserArtefactsInput`):**
+  - `profile_path: str` — absolute path to a Chrome/Edge user profile
+    directory (containing the `History` SQLite database), from
+    `list_evidence_artefacts` (`browser_profiles[].profile_path`, §5.2.4).
+    Validated by the same `field_validator` as the other primitives — rejecting
+    shell metacharacters (`; | & \` ( ) \n \r`), the `$(`/`${` substitution
+    forms, and `..` traversal; bare `$` is allowed (NTFS naming).
+- **Output (`GetBrowserArtefactsOutput`):**
+  - `primitive_name: "get_browser_artifacts"` (literal, anti-spoof)
+  - `profile_path: str` — echoed input.
+  - `browser: str` — `chrome` or `edge`, detected from the path.
+  - `total_visits: int`
+  - `visits: list[BrowserVisit]` — each `{url, title|None, visit_count|None,
+    last_visit_utc|None, browser, profile_path}` from the `urls` table.
+  - `total_downloads: int`
+  - `downloads: list[BrowserDownload]` — each `{target_path, source_url,
+    received_bytes|None, total_bytes|None, start_time_utc|None,
+    end_time_utc|None, state|None, browser, profile_path}` from the `downloads`
+    table.
+  - `skipped: list[SkippedDatabase]` — one `{database_path, error_class,
+    message}` per database that failed to open or parse.
+- **Backend:** SIFT — `SiftBrowserBackend`, a **pure-Python `sqlite3` (stdlib)**
+  read of the `History` database. The DB is opened **read-only via a `file:`
+  URI** (`mode=ro`), after first **copying it to `/tmp`** to avoid WAL-mode lock
+  contention on cold evidence — a running browser can leave inconsistent lock
+  state, and copy-then-open is the standard forensic SQLite practice; the source
+  mount is read-only regardless, and the copy lives only for the call duration.
+  Chrome/Edge WebKit timestamps (microseconds since 1601-01-01 UTC) are
+  converted to ISO-8601. **No subprocess, no external tool, no compiled
+  binding.** *(Strategy F: pure-Python SQLite.)*
+- **Tolerance:** a missing, corrupted, or locked database is recorded in
+  `skipped` and never aborts the call — mirroring `get_prefetch_entries` and
+  `get_scheduled_tasks`.
+- **Verification:** 20 unit tests (input validation, schema constraints,
+  timestamp conversion, copy-then-open, skip tolerance) plus an integration
+  test against the `rocba_test` `fredr` Edge profile, with real downloads
+  recovered.
+
+### 5.3 Design pattern — six backend strategies
 
 The architectural insight the MVP proves: **the capability layer is
 tool-agnostic.** A primitive defines a typed question and a typed answer; *how*
 the answer is produced is a backend concern hidden behind the trust boundary.
-The seven implemented primitives deliberately exercise five different
+The eight implemented primitives deliberately exercise six different
 strategies — `get_user_autostarts` and `get_userassist` reuse Strategy A
 alongside `get_registry_autostarts`, proving a strategy carries more than one
 primitive (three, here):
@@ -477,14 +530,15 @@ primitive (three, here):
 | C. Subprocess + CSV | `get_mft_timeline` | `MFTECmd --csv`, BOM-aware parse | Mature, clean CSV; analyzeMFT was empirically broken |
 | D. Pure-Python filesystem walk | `list_evidence_artefacts` | `os`/`pathlib` read-only walk, no subprocess | Discovery needs no external tool; stdlib-only ⇒ runs on every platform |
 | E. Pure-Python XML parse | `get_scheduled_tasks` | `xml.etree.ElementTree` over on-disk task XML, no subprocess | Task files are self-describing XML; stdlib parse needs no external tool and runs on every platform |
+| F. Pure-Python SQLite | `get_browser_artifacts` | `sqlite3` read-only URI mode, copy-then-open for forensic safety | Browser histories are SQLite; stdlib `sqlite3` covers it with zero external dependency |
 
 Strategy E is Strategy D's filesystem walk extended with stdlib XML parsing;
 it is called out separately because the *output* is parsed artefact content
 rather than a list of paths, and it lives in its own backend
 (`SiftScheduledTasksBackend`) — discovery *locates* the Tasks directory, this
 primitive *parses* it. Same trust boundary, same Pydantic-typed output
-contract, seven primitives across five implementations. This is why the
-remaining 23 primitives are roadmap and not risk: each new one slots into
+contract, eight primitives across six implementations. This is why the
+remaining 22 primitives are roadmap and not risk: each new one slots into
 whichever of these patterns fits its tool, behind an unchanged boundary, and
 inherits audit + validation for free.
 
@@ -820,8 +874,8 @@ already exercises the detection logic.
 
 Detailed roadmap may move to `ROADMAP.md` if it grows; summary here:
 
-- **Primitives:** the remaining 23 in the §5.1 catalogue, each slotting into one
-  of the five proven backend strategies.
+- **Primitives:** the remaining 22 in the §5.1 catalogue, each slotting into one
+  of the six proven backend strategies.
 - **Memory forensics:** `get_memory_pslist`, `get_memory_netscan`, and
   multi-source correlation (memory ↔ disk artefacts).
 - **Live endpoint:** a backend that connects to a live triage agent rather than

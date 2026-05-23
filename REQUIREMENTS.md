@@ -125,18 +125,20 @@ pip install -r requirements.txt
 |-----------|:-----:|:-----:|:-------:|---------------------|
 | `list_evidence_artefacts` | ✓ | ✓ | ✓ | **None — Python stdlib only** |
 | `get_scheduled_tasks` | ✓ | ✓ | ✓ | **None — Python stdlib only (`xml.etree`)** |
+| `get_browser_artifacts` | ✓ | ✓ | ✓ | **None — Python stdlib only (`sqlite3`)** |
 | `get_registry_autostarts` | ✓ | ✓ | ✓ | RegRipper3 (`rip.pl`) |
 | `get_user_autostarts` | ✓ | ✓ | ✓ | RegRipper3 (`rip.pl`) |
 | `get_userassist` | ✓ | ✓ | ✓ | RegRipper3 (`rip.pl`) |
 | `get_prefetch_entries` | ✓ | ✓ | ✓ | `pyscca` (libscca binding) |
 | `get_mft_timeline` | ✓ | ✓ | ✓ | MFTECmd |
 
-`list_evidence_artefacts` (the mandatory discovery primitive) and
-`get_scheduled_tasks` (Scheduled Task XML enumeration) both use **only the
-Python standard library** (`os`, `pathlib`, `xml.etree`) — a pure, read-only
-walk/parse with **no subprocess and no external dependency**. They therefore
-run unmodified on **all platforms (Linux, macOS, Windows)** with nothing to
-install. The only platform-specific gap remaining anywhere in Ojuri is WOF
+`list_evidence_artefacts` (the mandatory discovery primitive),
+`get_scheduled_tasks` (Scheduled Task XML enumeration), and
+`get_browser_artifacts` (Chrome/Edge `History` SQLite extraction) all use
+**only the Python standard library** (`os`, `pathlib`, `xml.etree`, `sqlite3`)
+— a pure, read-only walk/parse/query with **no subprocess and no external
+dependency**. They therefore run unmodified on **all platforms (Linux, macOS,
+Windows)** with nothing to install. The only platform-specific gap remaining anywhere in Ojuri is WOF
 content-baselining of reparse-point files on Linux (§ Troubleshooting / see
 DECISIONS 2026-05-17 "WOF reparse-point clarification"); a future **native
 Windows port** would close that gap by using the host kernel's WOF driver.
