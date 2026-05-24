@@ -217,6 +217,33 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return args
 
 
+def _validate_evidence_root_is_mounted(path: str) -> str | None:
+    """Check the evidence root looks like a real mounted Windows volume.
+
+    A stale/empty FUSE or loopback mountpoint still passes the directory-exists
+    check in parse_args(): the mount point exists, it is just empty because the
+    mount has released (system suspend, long idle, fusermount -u). Spawning the
+    Investigator against it wastes a whole Claude run that can only discover
+    "nothing here". This is a cheap filesystem-only guard that catches the most
+    common operational error before any subprocess is launched.
+
+    Returns None if the path contains at least one canonical Windows NTFS marker
+    (Users/, Windows/, or $MFT); otherwise returns an analyst-facing error
+    message explaining the likely cause and how to remount.
+    """
+    root = Path(path)
+    markers = ("Users", "Windows", "$MFT")
+    if any((root / marker).exists() for marker in markers):
+        return None
+    return (
+        f"Evidence root {path} appears empty or not a Windows volume.\n"
+        "Likely cause: the FUSE/loopback mount has released (system suspend,\n"
+        "long idle, or fusermount -u). Remount with:\n"
+        "    sudo ~/ojuri/scripts/open_evidence.sh <evidence-id> <path-to-image>\n"
+        "Then re-run."
+    )
+
+
 # --------------------------------------------------------------------------- #
 # Pre-flight: independent audit-chain verification
 # --------------------------------------------------------------------------- #
@@ -756,6 +783,15 @@ async def run_correlation_phase(
 # --------------------------------------------------------------------------- #
 async def main() -> int:
     args = parse_args()
+
+    # Cheap pre-flight: reject a stale/empty evidence mount BEFORE spawning any
+    # Claude subprocess. parse_args() already proved the directory exists; this
+    # proves it actually holds a Windows volume. exit 2 with a remount hint.
+    mount_error = _validate_evidence_root_is_mounted(args.evidence_root)
+    if mount_error is not None:
+        print(mount_error, file=sys.stderr)
+        return EXIT_INCONCLUSIVE
+
     output_dir = Path(args.output)
     audit_log_path = output_dir / "audit.log"
 

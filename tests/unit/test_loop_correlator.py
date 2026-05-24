@@ -249,6 +249,9 @@ def make_fake_exec(calls: list, *, finding_verdict: str, corr_verdict: str):
 def _make_evidence_root(tmp_path: Path) -> str:
     ev = tmp_path / "evidence_root"
     ev.mkdir(parents=True, exist_ok=True)
+    # A canonical Windows marker so the orchestrator's mounted-volume pre-flight
+    # (_validate_evidence_root_is_mounted) treats this as a real volume.
+    (ev / "Users").mkdir(exist_ok=True)
     return str(ev)
 
 

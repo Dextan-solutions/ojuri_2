@@ -700,3 +700,28 @@ ojuri/agents/correlator/system_prompt.md; ojuri/agents/loop.py
 ojuri/agents/auditor/system_prompt.md (two verify targets);
 tests/unit/test_correlator.py; tests/unit/test_loop_correlator.py;
 tests/integration/test_correlator_e2e.py.
+
+---
+
+## 2026-05-24 — Pre-flight evidence-mount check in orchestrator
+
+**Context:** Across multiple sessions, `--evidence-root /evidence/<id>` would
+pass validation (the directory existed as a stale mountpoint) but be empty --
+the FUSE mount had released between sessions (system suspend, long idle,
+`fusermount -u`). The agent discovered "nothing" and produced a (correct but
+unhelpful) finding, costing a Claude run.
+
+**Decision:** The orchestrator checks that `--evidence-root` contains at least
+one canonical Windows marker (`Users/`, `Windows/`, `$MFT`) before spawning any
+Claude subprocess. If empty, exit 2 with a remount instruction.
+
+**Rationale:** Cheap (filesystem-only check, no Claude call). Catches the most
+common operational error. The error message tells the analyst exactly what to do
+to fix it (remount via `scripts/open_evidence.sh`, then re-run).
+
+**Alternatives:** Run discovery silently and let the agent finding speak --
+rejected because it costs money and produces analyst confusion.
+
+**Related:** ojuri/agents/loop.py (new `_validate_evidence_root_is_mounted`,
+called from `main()` before pre-flight chain verification);
+tests/unit/test_loop_preflight.py.

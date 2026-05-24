@@ -159,6 +159,9 @@ def _run(monkeypatch, tmp_path: Path, argv: list[str], script) -> int:
 def _make_evidence_root(tmp_path: Path) -> str:
     ev = tmp_path / "evidence_root"
     ev.mkdir(parents=True, exist_ok=True)
+    # A canonical Windows marker so the orchestrator's mounted-volume pre-flight
+    # (_validate_evidence_root_is_mounted) treats this as a real volume.
+    (ev / "Users").mkdir(exist_ok=True)
     return str(ev)
 
 
