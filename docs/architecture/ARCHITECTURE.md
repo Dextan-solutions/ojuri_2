@@ -941,17 +941,20 @@ config error · `7` correlator timeout).
 
 ---
 
-## 9. Build status (snapshot — 2026-05-17)
+## 9. Build status (snapshot — 2026-05-24)
 
 | Phase | Scope | Status |
 |-------|-------|--------|
 | Week 1 | Foundation, scaffolding, evidence mount layer | ✓ complete |
 | Week 2 | 3 forensic primitives + hash-chained audit + independent verifier | ✓ complete |
-| Week 3 | Dual-agent reasoning layer; living docs; format-aware opener; **first real E01 mounted** (`rocba_test`: Win10 volume, 211 prefetch, 469 MB `$MFT`) | **in progress** |
-| Week 4–5 | Demo run on real case, accuracy report, submission video, polish | pending |
+| Week 3 | Dual-agent reasoning layer; living docs; format-aware opener; **first real E01 mounted** (`rocba_test`: Win10 volume, 211 prefetch, 469 MB `$MFT`) | ✓ complete |
+| Week 4–5 | Phase 4 communications/submission deliverables (demo run, accuracy report, submission video, polish) | **in progress** |
 
-13 commits on `main`; 13 tests passing. This section is dated and refreshed
-each working session — it is a snapshot, not a guarantee.
+29 commits on `main`; 177 unit tests + 1 integration test passing (~178 total).
+9 primitives implemented across 6 backend strategies; 3 agents implemented
+(Investigator + Auditor + Correlator). Week 3 complete; Week 4 in progress.
+This section is dated and refreshed each working session — it is a snapshot,
+not a guarantee.
 
 ---
 
@@ -971,9 +974,9 @@ Fixtures are **real Windows artefacts and license-clean**: MIT-licensed hives
 and `.pf` files from the EricZimmerman corpora; the public-domain NIST DFR-16
 `$MFT`. No synthetic forensic data is used for primitive correctness (synthetic
 trees are used only for the evidence-layer baseline test, which is about the
-hashing logic, not artefact parsing). Current count: **13 tests passing**
-(unit + integration; agent-loop tests mock the subprocess and never invoke a
-real Claude Code).
+hashing logic, not artefact parsing). Current count: **~178 tests passing**
+(177 unit + 1 integration; agent-loop tests mock the subprocess and never
+invoke a real Claude Code).
 
 ---
 
@@ -989,7 +992,7 @@ real Claude Code).
 | R6 | Format opener leaves a stale/partial mount | Mitigated | Idempotent opener refuses to overwrite an existing mount (§7.1, open_evidence.sh) |
 | R7 | Volume image NTFS-size > imaged sectors (strict ntfs-3g reject) | Mitigated | `loop_mount_ro` falls back to read-only `ntfs3`; proven on `rocba-cdrive.e01` (§7.2) |
 | R7b | Full-disk image / corrupt image | Open | `mount` surfaces the failure; opener errors clearly, expects single-volume, does not fabricate |
-| R8 | Coverage gap — only 3 of 28 primitives | Accepted (MVP) | Pattern proven across 3 backend strategies; remainder is roadmap (§12) |
+| R8 | Coverage gap — 9 of 30 primitives (29 analytical + 1 discovery) | Accepted (MVP) | Pattern proven across 6 backend strategies; remaining 21 analytical primitives are roadmap (§12) |
 | R9 | Windows/macOS host parity (no `ewfmount`) | Open | Documented in REQUIREMENTS.md; native support roadmapped v0.3 |
 
 ### Spoliation test plan (forward-looking)
