@@ -725,3 +725,40 @@ rejected because it costs money and produces analyst confusion.
 **Related:** ojuri/agents/loop.py (new `_validate_evidence_root_is_mounted`,
 called from `main()` before pre-flight chain verification);
 tests/unit/test_loop_preflight.py.
+
+---
+
+## 2026-05-24 — Two-stage memory-image pre-flight (size + Volatility probe)
+
+**Context:** `--memory-image` had only syntactic validation (absolute path, no
+shell metacharacters, file exists). A 0-byte or corrupt file passed the check
+and let the full agent loop run for several minutes before the memory primitive
+surfaced the error. With Claude time being expensive, surfacing the error in the
+orchestrator's first 30 seconds is the right pattern -- same as the
+evidence-mount check.
+
+**Decision:** Two-stage check before any Claude subprocess.
+- *Stage 1 (cheap):* file size >= 100 MB (`OJURI_MIN_MEMORY_IMAGE_BYTES`
+  overrideable). Real Windows memory dumps are RAM-sized; anything smaller is
+  almost certainly wrong.
+- *Stage 2 (authoritative):* run `vol windows.info` with a 300 s timeout. Reject
+  on non-zero exit OR stdout missing `Major/Minor` and `SystemTime` markers. The
+  Volatility probe is THE definitive parseability test -- if it cannot read the
+  image, the memory primitive cannot either. Costs ~10 s on a warm symbol cache;
+  `OJURI_SKIP_MEMORY_PROBE=1` is the test escape hatch (and a user override for
+  environments without vol).
+
+**Alternatives considered:**
+- Magic-bytes / format detection (rejected: `.raw` has no magic; reimplementing
+  what Volatility already does).
+- Trust the memory primitive's own error to surface during the run (rejected:
+  costs Claude time).
+- A new exit code (rejected: `EXIT_INCONCLUSIVE` is semantically correct).
+
+**Rationale:** Catches the most common operational errors (corrupt download,
+wrong file, missing Volatility install, missing symbols) BEFORE committing to a
+multi-minute agent run.
+
+**Related:** ojuri/agents/loop.py (new `_validate_memory_image_size` and
+`_validate_memory_image_parseable` helpers, called from `main()` after the
+evidence-mount check); tests/unit/test_loop_memory_preflight.py.

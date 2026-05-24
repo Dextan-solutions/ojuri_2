@@ -63,7 +63,8 @@ import asyncio
 import hashlib
 import json
 import os
-import subprocess  # noqa: F401  (referenced in docs/tests; spawn via asyncio)
+import shutil
+import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -242,6 +243,116 @@ def _validate_evidence_root_is_mounted(path: str) -> str | None:
         "    sudo ~/ojuri/scripts/open_evidence.sh <evidence-id> <path-to-image>\n"
         "Then re-run."
     )
+
+
+# --------------------------------------------------------------------------- #
+# Pre-flight: optional memory-image semantic validation (two stages)
+# --------------------------------------------------------------------------- #
+MIN_MEMORY_IMAGE_BYTES = int(os.environ.get(
+    "OJURI_MIN_MEMORY_IMAGE_BYTES", str(100 * 1024 * 1024)
+))
+MEMORY_PROBE_TIMEOUT_SEC = 300  # generous cold-cache symbol download
+
+
+def _validate_memory_image_size(path: str) -> str | None:
+    """Stage 1: reject obviously-wrong memory images instantly via file size.
+
+    A real Windows memory dump is at least RAM-sized (typically 4 GB+).
+    Anything under 100 MB is overwhelmingly likely to be wrong -- a
+    partially-downloaded file, a placeholder, a notes file, etc.
+
+    Threshold configurable via OJURI_MIN_MEMORY_IMAGE_BYTES (bytes).
+
+    Returns None if the size is plausible; otherwise an analyst-facing
+    error string.
+    """
+    try:
+        size = Path(path).stat().st_size
+    except OSError as exc:
+        return f"--memory-image cannot be read: {path}: {exc}"
+    if size < MIN_MEMORY_IMAGE_BYTES:
+        mb_size = size / (1024 * 1024)
+        mb_min = MIN_MEMORY_IMAGE_BYTES / (1024 * 1024)
+        return (
+            f"--memory-image is too small: {path} is {mb_size:.1f} MB, "
+            f"minimum is {mb_min:.0f} MB.\n"
+            "A real Windows memory dump is at least RAM-sized "
+            "(typically several GB). This is likely a corrupt download, "
+            "a placeholder, or the wrong file.\n"
+            "If you intentionally want a smaller minimum, set "
+            "OJURI_MIN_MEMORY_IMAGE_BYTES (in bytes)."
+        )
+    return None
+
+
+def _validate_memory_image_parseable(path: str) -> str | None:
+    """Stage 2: probe with `vol windows.info`. Authoritative parseability check.
+
+    Runs Volatility's windows.info plugin. If exit code != 0 or stdout
+    lacks the expected Windows-info markers, reject. Costs ~10 s on a
+    warm symbol cache, up to ~300 s on a cold first run for a new build.
+
+    Skipped entirely when OJURI_SKIP_MEMORY_PROBE is set (test escape
+    hatch for new pre-flight tests; production runs always probe).
+
+    Returns None on parseable; error string on rejection.
+    """
+    if os.environ.get("OJURI_SKIP_MEMORY_PROBE"):
+        return None
+
+    # Locate vol binary (same logic as SiftMemoryBackend).
+    vol = shutil.which("vol") or "/usr/local/bin/vol"
+    if not Path(vol).exists():
+        return (
+            "--memory-image probe cannot run: Volatility 3 (`vol`) is not "
+            "installed or not on PATH. Install vol or set OJURI_SKIP_MEMORY_PROBE=1 "
+            "to bypass the probe (image will be validated by the agent run "
+            "instead)."
+        )
+
+    symbols_dir = os.environ.get(
+        "OJURI_VOLATILITY_SYMBOLS",
+        str(Path.home() / ".volatility3" / "symbols"),
+    )
+    cmd = [vol, "-s", symbols_dir, "-f", path, "windows.info"]
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=MEMORY_PROBE_TIMEOUT_SEC,
+        )
+    except subprocess.TimeoutExpired:
+        return (
+            f"--memory-image probe timed out after {MEMORY_PROBE_TIMEOUT_SEC}s.\n"
+            "If this is a cold first run, Volatility may still be downloading "
+            "kernel symbols. Try again, or set OJURI_SKIP_MEMORY_PROBE=1 "
+            "to bypass the probe (the agent run will validate the image)."
+        )
+
+    if proc.returncode != 0:
+        return (
+            f"--memory-image is not parseable by Volatility 3:\n"
+            f"  command: {' '.join(cmd)}\n"
+            f"  exit code: {proc.returncode}\n"
+            f"  stderr (last 500 chars):\n"
+            f"    {proc.stderr.strip()[-500:]}\n"
+            "If the image is valid but a different kernel build, Volatility "
+            "may need its symbol cache populated. See "
+            "https://volatility3.readthedocs.io/en/latest/"
+        )
+
+    # Confirm it actually looks like Windows info output (defense against
+    # vol exiting 0 on some edge case but not producing the expected keys).
+    if "Major/Minor" not in proc.stdout or "SystemTime" not in proc.stdout:
+        return (
+            f"--memory-image probe ran but stdout lacks expected Windows-info "
+            f"markers ('Major/Minor', 'SystemTime'). The image may not be a "
+            f"Windows memory dump.\n"
+            f"  stdout (last 500 chars):\n    {proc.stdout.strip()[-500:]}"
+        )
+
+    return None
 
 
 # --------------------------------------------------------------------------- #
@@ -791,6 +902,22 @@ async def main() -> int:
     if mount_error is not None:
         print(mount_error, file=sys.stderr)
         return EXIT_INCONCLUSIVE
+
+    # Two-stage semantic validation of the OPTIONAL memory image, BEFORE any
+    # Claude subprocess: a cheap size check first, then the authoritative
+    # Volatility windows.info probe. Same exit-2 contract as the mount check.
+    if args.memory_image is not None:
+        size_error = _validate_memory_image_size(args.memory_image)
+        if size_error is not None:
+            print(size_error, file=sys.stderr)
+            return EXIT_INCONCLUSIVE
+
+        print(f"[pre-flight] probing memory image {args.memory_image}...")
+        probe_error = _validate_memory_image_parseable(args.memory_image)
+        if probe_error is not None:
+            print(probe_error, file=sys.stderr)
+            return EXIT_INCONCLUSIVE
+        print("[pre-flight] memory image probe passed.")
 
     output_dir = Path(args.output)
     audit_log_path = output_dir / "audit.log"

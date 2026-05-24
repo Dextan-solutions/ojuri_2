@@ -256,8 +256,13 @@ def _make_evidence_root(tmp_path: Path) -> str:
 
 
 def _make_memory_image(tmp_path: Path) -> str:
+    # A sparse file >= MIN_MEMORY_IMAGE_BYTES (100 MB) so the orchestrator's
+    # stage-1 memory size pre-flight treats it as plausible. Stage 2 (the
+    # Volatility probe) is bypassed via OJURI_SKIP_MEMORY_PROBE in _run; these
+    # tests exercise the Correlator branch, not memory-image validation.
     mi = tmp_path / "mem.raw"
-    mi.write_bytes(b"\x00" * 16)
+    with open(mi, "wb") as f:
+        f.truncate(200 * 1024 * 1024)
     return str(mi)
 
 
@@ -269,6 +274,9 @@ def _run(
     corr_verdict: str = "VERIFIED",
 ) -> tuple[int, list]:
     calls: list = []
+    # Bypass the orchestrator's stage-2 memory-image probe (the real `vol`
+    # binary is not mocked here); stage 1 still runs against the sparse image.
+    monkeypatch.setenv("OJURI_SKIP_MEMORY_PROBE", "1")
     monkeypatch.setattr(
         "asyncio.create_subprocess_exec",
         make_fake_exec(calls, finding_verdict=finding_verdict, corr_verdict=corr_verdict),
