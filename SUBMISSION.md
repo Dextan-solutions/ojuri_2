@@ -79,4 +79,4 @@ Ojuri was designed and built by Joel Ayanyemi. The implementation was carried ou
 
 ---
 
-*Last updated: [date you commit this]. If anything in this submission appears unclear or incomplete, please open an issue at https://github.com/Dextan-solutions/ojuri/issues — the author would rather fix a gap than have it flagged as non-compliant.*
+*Last updated: 2026-05-26. If anything in this submission appears unclear or incomplete, please open an issue at https://github.com/Dextan-solutions/ojuri/issues — the author would rather fix a gap than have it flagged as non-compliant.*
