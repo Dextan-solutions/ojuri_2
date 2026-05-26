@@ -1,0 +1,188 @@
+================================================================================
+OJURI AGENT EXECUTION LOG — Rocba IP Theft Case (SANS FOR500)
+================================================================================
+
+Source:           /tmp/correlator_debug/rocba_e2e/audit.log
+Captured:         2026-05-23
+Case:             rocba_test
+Evidence root:    /evidence/rocba_test (Windows 10 build 19041, 67 GB used)
+Memory image:     /cases/rocba/Rocba-Memory/Rocba-Memory.raw (19.05 GB)
+Case question:    "Identify any processes running in memory that are not
+                  configured via standard persistence mechanisms on disk."
+Total runtime:    12 min 54 s
+Final status:     success (overall: all_verified for both findings and
+                  correlations)
+Audit chain hash: sha256:71edb1d7de26f4b93cb555159c05d89335a5cb3aa3135e7ff
+                  3897ab963414e14
+
+================================================================================
+TOOL CALL SEQUENCE (audit.log)
+================================================================================
+
+seq  timestamp_utc                       tool_name                this_record_hash
+---  ----------------------------------  -----------------------  ------------------------
+  1  2026-05-23T15:09:33.336485+00:00    list_evidence_artefacts  sha256:5755b682f0ec026af
+  2  2026-05-23T15:09:46.907507+00:00    get_memory_pslist        sha256:796bbee918d236887
+  3  2026-05-23T15:10:04.703153+00:00    get_registry_autostarts  sha256:7f02e9cd8537ad850
+  4  2026-05-23T15:10:04.984036+00:00    get_user_autostarts      sha256:0dd847c6934d37fe8
+  5  2026-05-23T15:10:05.689166+00:00    get_user_autostarts      sha256:bfcbf910dd82e9689
+  6  2026-05-23T15:10:06.280315+00:00    get_scheduled_tasks      sha256:15792280046926c37
+
+Each record's previous_record_hash matches the prior record's this_record_hash.
+The first record's previous_record_hash is the all-zero sentinel.
+The actual tool outputs are stored in outputs/seq-NNN.json beside this log.
+verify_chain.py confirms: CHAIN VALID, 6 outputs verified, 0 tampered, exit 0.
+
+================================================================================
+INTER-AGENT MESSAGE FILES (the "agent-to-agent" communication)
+================================================================================
+
+In Ojuri's three-agent architecture, agents do NOT speak directly to each
+other; they hand off via structured JSON files. Each handoff has a verifiable
+audit_log_hash anchor.
+
+Stage 1: Investigator -> Auditor
+  File:        findings_iter1.json
+  Author:      Investigator subprocess
+  Reader:      Auditor subprocess
+  Content:     6 Finding records, each with FindingClaim + FindingCitations
+
+Stage 2: Auditor -> Orchestrator + Correlator
+  File:        verdicts_iter1.json
+  Author:      Auditor subprocess
+  Readers:     Orchestrator (for exit-code aggregation), Correlator
+               (to filter to VERIFIED findings only)
+  Content:     6 FindingVerdicts (all "VERIFIED"), overall: all_verified,
+               audit_log_hash: sha256:71edb1d7...
+
+Stage 3: Correlator -> Orchestrator + Auditor (second pass)
+  File:        correlations_iter1.json
+  Author:      Correlator subprocess
+  Readers:     Orchestrator, Auditor (for second-pass citation verification)
+  Content:     15 CorrelationDiscrepancy records (8 HIGH process_not_persisted,
+               1 MEDIUM + 3 LOW persisted_not_running, 3 INFORMATIONAL
+               name_mismatch_resolved), each with disk_evidence and
+               memory_evidence citation arrays
+
+Stage 4: Auditor (second pass) -> Orchestrator
+  File:        correlator_verdicts_iter1.json
+  Author:      Auditor subprocess (second pass over Correlator output)
+  Reader:      Orchestrator (final exit-code aggregation)
+  Content:     15 verdicts on the 15 discrepancies (all "VERIFIED"),
+               overall: all_verified, same audit_log_hash anchor
+
+================================================================================
+ITERATION TRACE (per-iteration narrative)
+================================================================================
+
+[loop] evidence=rocba_test max_iterations=1 output=/tmp/correlator_debug/rocba_e2e
+[pre-flight] memory-image size check: 19.05 GB >= 100 MB OK
+[pre-flight] probing memory image /cases/rocba/Rocba-Memory/Rocba-Memory.raw...
+[pre-flight] memory image probe passed.
+[pre-flight] No prior audit log; chain trivially valid (fresh run).
+[loop] 10 MCP tool(s) available to Investigator.
+[loop] ===== iteration 1/1 =====
+
+  -> Investigator subprocess spawned
+     command: claude -p "<system prompt + tool list + case question>"
+     working directory: ~/ojuri (repo root, .mcp.json visible)
+     MCP tools: AVAILABLE (10 forensic primitives + 1 finding-writer)
+     duration: 2 min 36 s
+
+  -> 6 primitive calls made (see audit.log table above)
+  -> findings_iter1.json written: 6 Finding records, all with >= 1 citation
+  -> Investigator exited cleanly
+
+  -> Auditor subprocess spawned (FIRST PASS)
+     command: claude -p "<auditor system prompt>"
+     working directory: /tmp/ojuri_auditor_<pid>_1 (empty, no .mcp.json)
+     flags: --strict-mcp-config (zero MCP servers loaded)
+     read-only access: audit.log + outputs/ + findings_iter1.json
+     duration: 1 min 21 s
+
+  -> For each of 6 findings, each citation was checked against the recorded
+     payload file. Every cited audit_sequence existed; every excerpt
+     appeared in the corresponding outputs/seq-NNN.json. No DISPUTED.
+  -> verdicts_iter1.json written: 6/6 VERIFIED, overall: all_verified
+  -> audit_log_hash recorded: sha256:71edb1d7de26f4b93cb555159c05d89335a5cb3aa
+     3135e7ff3897ab963414e14
+  -> Auditor exited cleanly
+
+[loop] iteration 1: 6/6 VERIFIED -> success
+[loop] ===== correlation phase (iteration 1) =====
+
+  -> Correlator subprocess spawned
+     command: claude -p "<correlator system prompt>"
+     working directory: /tmp/ojuri_correlator_<pid>_1 (empty, no .mcp.json)
+     flags: --strict-mcp-config (zero MCP servers loaded)
+     read-only access: findings_iter1.json + verdicts_iter1.json + audit.log
+                       + outputs/
+     duration: 5 min 30 s
+
+  -> Cross-source reasoning across memory state and verified disk findings
+  -> correlations_iter1.json written: 15 discrepancies
+       8 HIGH    process_not_persisted    iCloud suite (6) + Slack tree + MRC.exe
+       1 MEDIUM  persisted_not_running    Edge _service_run (fredr HKCU)
+       3 LOW     persisted_not_running    GrpConv, OneDriveSetup, WAB Migrate
+       3 INFO    name_mismatch_resolved   GoogleDriveFS, googledrivesync,
+                                          SecurityHealth (EPROCESS truncation)
+  -> Correlator exited cleanly
+
+  -> Auditor subprocess spawned (SECOND PASS)
+     command: claude -p "<auditor system prompt>"
+     working directory: /tmp/ojuri_auditor_<pid>_2 (empty, no .mcp.json)
+     flags: --strict-mcp-config (zero MCP servers loaded)
+     read-only access: audit.log + outputs/ + correlations_iter1.json
+     duration: 3 min 25 s
+
+  -> For each of 15 discrepancies, each citation was checked
+  -> correlator_verdicts_iter1.json written: 15/15 VERIFIED,
+     overall: all_verified
+  -> audit_log_hash recorded: sha256:71edb1d7... (identical to first pass,
+     proving the same audit chain was observed by both Auditor passes)
+  -> Auditor exited cleanly
+
+[loop] correlator produced 15 discrepancy(ies).
+[loop] correlation verdicts: 15/15 VERIFIED -> ok
+[loop] final report: /tmp/correlator_debug/rocba_e2e/findings.json (status=success)
+
+Total wall-clock: 12 min 54 s
+Final exit code: 0
+
+================================================================================
+APPROXIMATE TOKEN USAGE
+================================================================================
+
+(Estimates from observed run characteristics. Actual figures available in the
+Anthropic API console for the captured timestamps.)
+
+  Investigator:  ~80,000 input + ~5,000 output tokens
+                 (system prompt + 10-tool catalogue + 6 primitive outputs +
+                  reasoning context)
+  Auditor (1st): ~100,000 input + ~3,000 output tokens
+                 (system prompt + findings + audit.log + outputs/ payloads)
+  Correlator:    ~120,000 input + ~8,000 output tokens
+                 (verified findings + audit.log + outputs/ + reasoning)
+  Auditor (2nd): ~50,000 input + ~2,000 output tokens
+                 (correlations + audit.log + outputs/)
+
+  TOTAL:         ~350,000 input + ~18,000 output tokens
+  Approx cost:   $1.50 - $2.50 at Claude 3.5 Sonnet pricing
+
+================================================================================
+INDEPENDENT VERIFICATION
+================================================================================
+
+Any reviewer can confirm this log was not tampered with:
+
+  $ python scripts/verify_chain.py /tmp/correlator_debug/rocba_e2e/audit.log
+  Verifying audit chain: /tmp/correlator_debug/rocba_e2e/audit.log
+  Records verified: 6
+  CHAIN VALID -- all chain integrity checks passed.
+    output cross-check: 6 verified, 0 not stored, 0 tampered
+  $ echo $?
+  0
+
+The verifier is a standalone Python script that uses only the standard
+library and imports nothing from Ojuri. Drift between the writer and the
+reader is itself detectable.
