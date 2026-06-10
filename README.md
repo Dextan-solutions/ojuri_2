@@ -10,6 +10,12 @@ The result: AI-driven forensics with findings you can defend in writing.
 
 ---
 
+## Demo
+
+Watch a 5-minute walkthrough: [YouTube (unlisted)](https://youtu.be/eo9hwhFmBr0)
+
+---
+
 ## Status
 
 🚧 **Active development.** Submission target: SANS Find Evil! AI DFIR Hackathon, 15 June 2026.

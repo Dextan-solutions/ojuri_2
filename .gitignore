@@ -32,3 +32,4 @@ env/
 /.github/workflows/
 /analysis/
 /baselines/
+demo_outputs_2026/
