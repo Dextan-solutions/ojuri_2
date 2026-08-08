@@ -18,6 +18,9 @@ env/
 .idea/
 *.swp
 
+# Agent tooling — machine-local settings only; .claude/ itself is committed
+.claude/settings.local.json
+
 # OS
 .DS_Store
 
